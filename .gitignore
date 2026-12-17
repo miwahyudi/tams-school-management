@@ -35,3 +35,14 @@ temp/
 
 # Local development files
 *.local
+
+# Sensitive credentials and private keys
+*.pem
+*.key
+service-account*.json
+*-service-account*.json
+.runtimeconfig.json
+
+# Firebase debug files
+firebase-debug.log*
+firestore-debug.log*
