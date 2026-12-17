@@ -1,0 +1,175 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: default-deny all collections unless explicitly authorized
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidPocRecord(data) {
+      return data.keys().hasAll(['ownerUid', 'title', 'category', 'score', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerUid', 'title', 'category', 'score', 'status', 'createdAt', 'updatedAt'])
+        && data.ownerUid is string
+        && data.ownerUid.size() >= 1
+        && data.ownerUid.size() <= 128
+        && data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerUid == request.auth.uid
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 120
+        && data.category is string
+        && data.category in ['CURRICULUM_DUMMY', 'ASSESSMENT_DUMMY', 'STUDENT_DUMMY']
+        && data.score is number
+        && data.score >= 0
+        && data.score <= 100
+        && data.status is string
+        && data.status in ['DRAFT', 'VERIFIED', 'LOCKED']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Metadata-only & deterministic text snapshot validator (strictly forbids binary/base64 payloads)
+    function isValidPocDocumentSnapshot(data) {
+      return data.keys().hasAll([
+          'ownerUid',
+          'docType',
+          'fileName',
+          'mimeType',
+          'byteSize',
+          'sha256Hex',
+          'templateVersion',
+          'storageLocation',
+          'driveFileId',
+          'snapshotSummary',
+          'aiApiUsed',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid',
+          'docType',
+          'fileName',
+          'mimeType',
+          'byteSize',
+          'sha256Hex',
+          'templateVersion',
+          'storageLocation',
+          'driveFileId',
+          'snapshotSummary',
+          'aiApiUsed',
+          'createdAt'
+        ])
+        && data.ownerUid is string
+        && data.ownerUid.size() >= 1
+        && data.ownerUid.size() <= 128
+        && data.ownerUid.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerUid == request.auth.uid
+        && data.docType is string
+        && data.docType in ['DOCX', 'PDF']
+        && data.fileName is string
+        && data.fileName.size() >= 1
+        && data.fileName.size() <= 140
+        && data.mimeType is string
+        && data.mimeType in [
+          'application/pdf',
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+        ]
+        && data.byteSize is int
+        && data.byteSize > 0
+        && data.byteSize <= 10485760
+        && data.sha256Hex is string
+        && data.sha256Hex.size() == 64
+        && data.sha256Hex.matches('^[a-f0-9]{64}$')
+        && data.templateVersion is string
+        && data.templateVersion.size() >= 1
+        && data.templateVersion.size() <= 40
+        && data.storageLocation is string
+        && data.storageLocation in ['GOOGLE_DRIVE_PERSONAL', 'MEMORY_PREVIEW_ONLY']
+        && data.driveFileId is string
+        && data.driveFileId.size() <= 128
+        && data.snapshotSummary is string
+        && data.snapshotSummary.size() >= 10
+        && data.snapshotSummary.size() <= 2000
+        && data.aiApiUsed is bool
+        && data.aiApiUsed == false
+        && data.createdAt is timestamp;
+    }
+
+    // Explicit deny-all probe proving direct browser access is rejected (TAMS §4.3 check)
+    match /serverOnlyProbe/{docId} {
+      allow read, write: if false;
+    }
+
+    // Phase 0 dummy CRUD collection with strict owner isolation and Eight Pillars hardening
+    match /pocDummyRecords/{recordId} {
+      allow get: if isVerifiedUser()
+        && isValidId(recordId)
+        && existing().ownerUid == request.auth.uid;
+
+      allow list: if isVerifiedUser()
+        && resource.data.ownerUid == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(recordId)
+        && isValidPocRecord(incoming())
+        && incoming().status == 'DRAFT'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(recordId)
+        && isValidPocRecord(incoming())
+        && existing().ownerUid == request.auth.uid
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().status != 'LOCKED'
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'category', 'score', 'status', 'updatedAt']);
+
+      allow delete: if isVerifiedUser()
+        && isValidId(recordId)
+        && existing().ownerUid == request.auth.uid;
+    }
+
+    // Phase 0 metadata & report snapshot collection enforcing zero-binary Firestore policy
+    match /pocDocumentSnapshots/{docId} {
+      allow get: if isVerifiedUser()
+        && isValidId(docId)
+        && existing().ownerUid == request.auth.uid;
+
+      allow list: if isVerifiedUser()
+        && resource.data.ownerUid == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(docId)
+        && isValidPocDocumentSnapshot(incoming())
+        && incoming().createdAt == request.time;
+
+      allow update: if false; // Snapshots are immutable once recorded
+
+      allow delete: if isVerifiedUser()
+        && isValidId(docId)
+        && existing().ownerUid == request.auth.uid;
+    }
+  }
+}

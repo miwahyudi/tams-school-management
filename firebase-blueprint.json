@@ -1,0 +1,151 @@
+{
+  "entities": {
+    "PocDummyRecord": {
+      "title": "Phase 0 PoC Dummy Record",
+      "description": "Synthetic non-production dummy record used strictly during TAMS Phase 0 Firestore CRUD and owner-isolation validation.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the authenticated tester who created the dummy record.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Dummy record label.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "description": "Dummy classification tag.",
+          "enum": ["CURRICULUM_DUMMY", "ASSESSMENT_DUMMY", "STUDENT_DUMMY"]
+        },
+        "score": {
+          "type": "number",
+          "description": "Dummy numeric score between 0 and 100."
+        },
+        "status": {
+          "type": "string",
+          "description": "Lifecycle state for testing terminal lock rules.",
+          "enum": ["DRAFT", "VERIFIED", "LOCKED"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set at creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp updated on every write."
+        }
+      },
+      "required": ["ownerUid", "title", "category", "score", "status", "createdAt", "updatedAt"]
+    },
+    "PocDocumentSnapshot": {
+      "title": "Phase 0 Document Metadata & Report Snapshot",
+      "description": "Metadata-only and deterministic text snapshot record proving generated DOCX/PDF files are NOT stored as binary payloads in Firestore.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "docType": {
+          "type": "string",
+          "enum": ["DOCX", "PDF"]
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "mimeType": {
+          "type": "string",
+          "enum": [
+            "application/pdf",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+          ]
+        },
+        "byteSize": {
+          "type": "integer",
+          "description": "Size of generated file in bytes (file itself stays in memory or personal Drive, never in Firestore)."
+        },
+        "sha256Hex": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "templateVersion": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "storageLocation": {
+          "type": "string",
+          "enum": ["GOOGLE_DRIVE_PERSONAL", "MEMORY_PREVIEW_ONLY"]
+        },
+        "driveFileId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "snapshotSummary": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 2000
+        },
+        "aiApiUsed": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerUid",
+        "docType",
+        "fileName",
+        "mimeType",
+        "byteSize",
+        "sha256Hex",
+        "templateVersion",
+        "storageLocation",
+        "driveFileId",
+        "snapshotSummary",
+        "aiApiUsed",
+        "createdAt"
+      ]
+    },
+    "ServerOnlyProbe": {
+      "title": "Client-Denied Probe Document",
+      "description": "Collection locked with deny-all rules to verify browser direct access is rejected with PERMISSION_DENIED.",
+      "type": "object",
+      "properties": {
+        "probe": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": ["probe"]
+    }
+  },
+  "firestore": {
+    "/pocDummyRecords/{recordId}": {
+      "schema": { "$ref": "#/entities/PocDummyRecord" },
+      "description": "Owner-isolated dummy CRUD records for TAMS Phase 0 Firestore verification."
+    },
+    "/pocDocumentSnapshots/{docId}": {
+      "schema": { "$ref": "#/entities/PocDocumentSnapshot" },
+      "description": "Owner-isolated metadata and deterministic report snapshot records enforcing anti-binary Firestore rules."
+    },
+    "/serverOnlyProbe/{docId}": {
+      "schema": { "$ref": "#/entities/ServerOnlyProbe" },
+      "description": "Deny-all probe collection proving browser direct Firestore access is blocked."
+    }
+  }
+}
