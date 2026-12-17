@@ -348,7 +348,7 @@ export function DocumentImportSection({
 
   const handleCandidateDecision = (
     cand: ExtractedCpCandidate,
-    decision: 'APPROVED' | 'REJECTED' | 'IGNORED'
+    decision: 'APPROVED' | 'REJECTED' | 'IGNORED' | 'PENDING_REVIEW'
   ) => {
     // Jika user sempat mengubah kolom di form lokal, simpan dulu koreksinya sebelum approve
     if (candidateEdits[cand.id]) {
@@ -571,6 +571,34 @@ export function DocumentImportSection({
             }
           >
             <div className="space-y-4">
+              {/* Ringkasan Detail Metadata Dokumen */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                <div className="rounded-md border border-slate-200 bg-slate-50/70 p-2.5">
+                  <p className="text-[11px] text-slate-500">Nomor & Tahun Regulasi</p>
+                  <p className="font-semibold text-slate-900 mt-0.5 truncate">
+                    {selectedDoc.regulationNumber || 'Tidak tercantum'} ({selectedDoc.regulationYear})
+                  </p>
+                </div>
+                <div className="rounded-md border border-slate-200 bg-slate-50/70 p-2.5">
+                  <p className="text-[11px] text-slate-500">Jenjang Dideklarasikan</p>
+                  <p className="font-semibold text-slate-900 mt-0.5">
+                    {selectedDoc.educationLevelsDeclared.join(', ')}
+                  </p>
+                </div>
+                <div className="rounded-md border border-slate-200 bg-slate-50/70 p-2.5">
+                  <p className="text-[11px] text-slate-500">Versi & Format</p>
+                  <p className="font-semibold text-slate-900 mt-0.5">
+                    {selectedDoc.curriculumVersion} · {selectedDoc.fileFormat} ({formatFileSize(selectedDoc.fileSizeBytes)})
+                  </p>
+                </div>
+                <div className="rounded-md border border-slate-200 bg-slate-50/70 p-2.5">
+                  <p className="text-[11px] text-slate-500">Deskripsi Dokumen</p>
+                  <p className="text-slate-700 mt-0.5 line-clamp-2">
+                    {selectedDoc.description || '—'}
+                  </p>
+                </div>
+              </div>
+
               {selectedDoc.errorMessage && (
                 <Alert variant="danger" title="Kesalahan Pembacaan Dokumen">
                   {selectedDoc.errorMessage}
@@ -631,7 +659,7 @@ export function DocumentImportSection({
                         variant="outline"
                         onClick={handleReExtract}
                       >
-                        Ekstrak / Ekstrak Ulang CP
+                        Ekstrak / Impor Ulang CP
                       </Button>
                     </div>
                   </div>
@@ -832,6 +860,24 @@ export function DocumentImportSection({
                                 >
                                   Abaikan
                                 </Button>
+                                {(cand.extractionStatus === 'REJECTED' ||
+                                  cand.extractionStatus === 'IGNORED') && (
+                                  <Button
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() =>
+                                      handleCandidateDecision(
+                                        cand,
+                                        'PENDING_REVIEW'
+                                      )
+                                    }
+                                    leftIcon={
+                                      <RotateCcw className="w-3.5 h-3.5" />
+                                    }
+                                  >
+                                    Tinjau Ulang
+                                  </Button>
+                                )}
                               </div>
                             )}
                           </div>

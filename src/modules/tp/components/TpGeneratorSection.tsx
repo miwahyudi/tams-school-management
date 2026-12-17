@@ -63,6 +63,7 @@ export function TpGeneratorSection({
   );
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>('ALL');
   const [selectedPhase, setSelectedPhase] = useState<string>('ALL');
+  const [selectedElement, setSelectedElement] = useState<string>('ALL');
   const [selectedCpId, setSelectedCpId] = useState<string>(
     () => cpCatalog[0]?.cpId ?? ''
   );
@@ -89,9 +90,18 @@ export function TpGeneratorSection({
       if (selectedPhase !== 'ALL' && cp.phase !== selectedPhase) {
         return false;
       }
+      if (selectedElement !== 'ALL' && cp.element !== selectedElement) {
+        return false;
+      }
       return true;
     });
-  }, [cpCatalog, selectedCurriculumId, selectedSubjectId, selectedPhase]);
+  }, [
+    cpCatalog,
+    selectedCurriculumId,
+    selectedSubjectId,
+    selectedPhase,
+    selectedElement,
+  ]);
 
   const effectiveCpId =
     filteredCps.some((c) => c.cpId === selectedCpId)
@@ -106,6 +116,20 @@ export function TpGeneratorSection({
     cpCatalog.forEach((c) => set.add(c.phase));
     return Array.from(set).sort();
   }, [cpCatalog]);
+
+  const availableElements = useMemo(() => {
+    const set = new Set<string>();
+    cpCatalog.forEach((c) => {
+      if (
+        (selectedSubjectId === 'ALL' || c.subjectId === selectedSubjectId) &&
+        (selectedPhase === 'ALL' || c.phase === selectedPhase) &&
+        c.element.trim()
+      ) {
+        set.add(c.element.trim());
+      }
+    });
+    return Array.from(set).sort();
+  }, [cpCatalog, selectedSubjectId, selectedPhase]);
 
   const runGenerator = (nextSeed: number) => {
     if (!selectedCp) {
@@ -221,7 +245,7 @@ export function TpGeneratorSection({
         description="Pilih CP aktif dari Modul Capaian Pembelajaran (Sprint 6) dan atur preferensi penyusunan draf TP."
       >
         <div className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
             <Select
               label="Kurikulum"
               value={selectedCurriculumId}
@@ -237,7 +261,10 @@ export function TpGeneratorSection({
             <Select
               label="Mata Pelajaran"
               value={selectedSubjectId}
-              onChange={(e) => setSelectedSubjectId(e.target.value)}
+              onChange={(e) => {
+                setSelectedSubjectId(e.target.value);
+                setSelectedElement('ALL');
+              }}
               options={[
                 { value: 'ALL', label: 'Semua Mata Pelajaran' },
                 ...subjects.map((s) => ({
@@ -249,10 +276,22 @@ export function TpGeneratorSection({
             <Select
               label="Fase"
               value={selectedPhase}
-              onChange={(e) => setSelectedPhase(e.target.value)}
+              onChange={(e) => {
+                setSelectedPhase(e.target.value);
+                setSelectedElement('ALL');
+              }}
               options={[
                 { value: 'ALL', label: 'Semua Fase' },
                 ...availablePhases.map((p) => ({ value: p, label: p })),
+              ]}
+            />
+            <Select
+              label="Elemen CP"
+              value={selectedElement}
+              onChange={(e) => setSelectedElement(e.target.value)}
+              options={[
+                { value: 'ALL', label: 'Semua Elemen' },
+                ...availableElements.map((el) => ({ value: el, label: el })),
               ]}
             />
           </div>

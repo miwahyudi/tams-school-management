@@ -342,6 +342,55 @@ export function KnowledgeBaseSection({ kbState }: KnowledgeBaseSectionProps) {
         </Card>
       </div>
 
+      {/* Pola Materi & Pola Pengembangan Indikator */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <Card
+          title={`Pola Materi & Konteks (${kbState.materialPatterns.length})`}
+          description="Penanda teks yang digunakan mesin analisis untuk memisahkan materi inti, konteks, dan batasan cakupan CP."
+        >
+          <div className="space-y-2.5 text-xs">
+            {kbState.materialPatterns.map((mp) => (
+              <div
+                key={mp.id}
+                className="rounded-md border border-slate-200 p-3 space-y-1.5"
+              >
+                <p className="font-semibold text-slate-900">{mp.label}</p>
+                <p className="text-slate-600">{mp.scopeHint}</p>
+                <div className="flex flex-wrap gap-1 pt-0.5">
+                  {mp.markerKeywords.map((kw) => (
+                    <Badge key={kw} variant="neutral">
+                      {kw}
+                    </Badge>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </Card>
+
+        <Card
+          title={`Pola Pengembangan Indikator (${kbState.indicatorPatterns.length})`}
+          description="Template indikator ketercapaian yang diselaraskan dengan level Bloom dan ranah kompetensi."
+        >
+          <div className="space-y-2 text-xs max-h-72 overflow-y-auto pr-1">
+            {kbState.indicatorPatterns.map((ip) => (
+              <div
+                key={ip.id}
+                className="rounded-md border border-slate-200 bg-slate-50/70 p-2.5 space-y-1"
+              >
+                <div className="flex items-center gap-1.5">
+                  <Badge variant="info">{ip.bloomLevel}</Badge>
+                  <Badge variant="neutral">{ip.domain}</Badge>
+                </div>
+                <p className="text-slate-700 font-mono text-[11px]">
+                  {ip.template}
+                </p>
+              </div>
+            ))}
+          </div>
+        </Card>
+      </div>
+
       {/* Contoh TP Tervalidasi */}
       <Card
         title={`Contoh TP Tervalidasi (${kbState.validatedExamples.length})`}
