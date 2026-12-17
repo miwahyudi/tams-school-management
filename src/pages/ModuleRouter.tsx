@@ -47,15 +47,15 @@ export function ModuleRouter({
     case 'teachers':
       return <TeachersModule currentProfile={currentProfile} />;
     case 'students':
-      return <StudentsModule />;
+      return <StudentsModule currentProfile={currentProfile} />;
     case 'learning-groups':
-      return <LearningGroupsModule />;
+      return <LearningGroupsModule currentProfile={currentProfile} />;
     case 'curriculum':
-      return <CurriculumModule />;
+      return <CurriculumModule currentProfile={currentProfile} />;
     case 'cp':
-      return <CpModule />;
+      return <CpModule currentProfile={currentProfile} />;
     case 'tp':
-      return <TpModule />;
+      return <TpModule currentProfile={currentProfile} />;
     case 'atp':
       return <AtpModule />;
     case 'assessment':

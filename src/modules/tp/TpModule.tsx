@@ -1,251 +1,497 @@
-import { useMemo, useState, type FormEvent } from 'react';
-import { Plus } from 'lucide-react';
-import { ModuleHeader } from '../../components/shared/ModuleHeader';
+import { useState } from 'react';
 import {
-  Alert,
-  Badge,
-  Button,
-  Card,
-  DataTable,
-  Input,
-  Modal,
-  Pagination,
-  SearchInput,
-  Select,
-  Textarea,
-} from '../../components/ui';
+  BookOpenCheck,
+  FileUp,
+  Plus,
+  RotateCcw,
+  Wand2,
+} from 'lucide-react';
+import { ModuleHeader } from '../../components/shared/ModuleHeader';
+import { Alert, Badge, Button, Modal } from '../../components/ui';
+import { useCpState } from '../../hooks/useCpState';
+import { useCurriculumState } from '../../hooks/useCurriculumState';
 import { useDataViewState } from '../../hooks/useDataViewState';
-import { useTableState } from '../../hooks/useTableState';
+import { useDocumentImportState } from '../../hooks/useDocumentImportState';
+import { useInstitutionState } from '../../hooks/useInstitutionState';
+import { useKnowledgeBaseState } from '../../hooks/useKnowledgeBaseState';
 import { useToast } from '../../hooks/useToast';
-import { foundationService } from '../../services/foundationService';
-import type { TpRecord, TpSource } from '../../types/domain';
-import type { ColumnDef, SemanticVariant } from '../../types/ui';
+import { useTpState } from '../../hooks/useTpState';
+import { curriculumService } from '../../services/curriculum/curriculumService';
+import { getPhasesForInstitutionLevel } from '../../services/curriculum/curriculumValidation';
+import { documentImportService } from '../../services/documentProcessing/documentImportService';
+import { institutionService } from '../../services/institution/institutionService';
+import { knowledgeBaseService } from '../../services/knowledgeBase/knowledgeBaseService';
+import { tpService } from '../../services/tp/tpService';
+import type { MockUserProfile } from '../../types/domain';
+import type { ResolvedTpEntity } from '../../types/tp';
+import { cn } from '../../utils/cn';
+import { formatNumberID } from '../../utils/format';
+import { DocumentImportSection } from './components/DocumentImportSection';
+import { KnowledgeBaseSection } from './components/KnowledgeBaseSection';
+import { TpAuditAndHistorySection } from './components/TpAuditAndHistorySection';
+import { TpDetailModal } from './components/TpDetailModal';
+import { TpFormModal } from './components/TpFormModal';
+import { TpGeneratorSection } from './components/TpGeneratorSection';
+import { TpSummaryDashboard } from './components/TpSummaryDashboard';
+import { TpTableSection } from './components/TpTableSection';
 
-function tpSourceVariant(source: TpSource): SemanticVariant {
-  switch (source) {
-    case 'GENERATED':
-      return 'info';
-    case 'MANUAL':
-      return 'neutral';
-    case 'COMBINED':
-      return 'warning';
-  }
+type TpWorkspaceTab = 'manage' | 'generator' | 'import' | 'kb' | 'audit';
+
+export interface TpModuleProps {
+  currentProfile: MockUserProfile;
 }
 
-export function TpModule() {
+export function TpModule({ currentProfile }: TpModuleProps) {
   const { addToast } = useToast();
   const { mode, setMode, simulateReload } = useDataViewState('ready');
-  const [tps, setTps] = useState<TpRecord[]>(() => foundationService.getTps());
-  const [sourceFilter, setSourceFilter] = useState('ALL');
-  const [modalOpen, setModalOpen] = useState(false);
+  useInstitutionState();
+  const curriculumState = useCurriculumState();
+  useCpState();
+  const tpState = useTpState();
+  const docState = useDocumentImportState();
+  const kbState = useKnowledgeBaseState();
 
-  const [cpCode, setCpCode] = useState('CP-MTK-B-01');
-  const [tpCode, setTpCode] = useState('');
-  const [description, setDescription] = useState('');
+  const institutionSummary = institutionService.getShellSummary();
+  const lockedLevel = curriculumService.getLockedEducationLevel();
+  const activeCurriculum = curriculumService.getActiveCurriculum();
+  const phases = getPhasesForInstitutionLevel(lockedLevel);
 
-  const filtered = useMemo(() => {
-    if (sourceFilter === 'ALL') return tps;
-    return tps.filter((item) => item.source === sourceFilter);
-  }, [tps, sourceFilter]);
+  const [activeTab, setActiveTab] = useState<TpWorkspaceTab>('manage');
+  const [formOpen, setFormOpen] = useState(false);
+  const [editingTpId, setEditingTpId] = useState<string | null>(null);
+  const [detailTpId, setDetailTpId] = useState<string | null>(null);
+  const [pendingArchiveTarget, setPendingArchiveTarget] =
+    useState<ResolvedTpEntity | null>(null);
+  const [pendingDeleteTarget, setPendingDeleteTarget] =
+    useState<ResolvedTpEntity | null>(null);
+  const [resetModalOpen, setResetModalOpen] = useState(false);
 
-  const table = useTableState<TpRecord>({
-    data: filtered,
-    searchFields: (row) => [
-      row.code,
-      row.cpCode,
-      row.subject,
-      row.description,
-      row.ownerTeacher,
-    ],
-    initialPageSize: 5,
-  });
+  const actor = {
+    name: currentProfile.name,
+    roleLabel: currentProfile.roleLabel,
+  };
 
-  const handleCreate = (event: FormEvent) => {
-    event.preventDefault();
-    if (!tpCode.trim() || !description.trim()) return;
-    const next: TpRecord = {
-      id: `tp-sim-${Date.now()}`,
-      code: tpCode.trim(),
-      cpCode,
-      subject: cpCode.includes('IPAS') ? 'IPAS' : 'Matematika',
-      phase: 'Fase B',
-      description: description.trim(),
-      source: 'MANUAL',
-      status: 'DRAFT',
-      ownerTeacher: 'Siti Rahmawati, S.Pd.',
-    };
-    setTps((prev) => [next, ...prev]);
-    setTpCode('');
-    setDescription('');
-    setModalOpen(false);
+  const resolvedTps = tpService.getResolvedTps();
+  const activeTps = resolvedTps.filter((t) => !t.archived);
+  const archivedTps = resolvedTps.filter((t) => t.archived);
+  const stats = tpService.getSummaryStats();
+
+  const editingTp = editingTpId
+    ? resolvedTps.find((t) => t.id === editingTpId) ?? null
+    : null;
+  const detailTp = detailTpId
+    ? resolvedTps.find((t) => t.id === detailTpId) ?? null
+    : null;
+
+  const handleOpenCreate = () => {
+    setEditingTpId(null);
+    setFormOpen(true);
+  };
+
+  const handleOpenEdit = (tp: ResolvedTpEntity) => {
+    setDetailTpId(null);
+    setEditingTpId(tp.id);
+    setFormOpen(true);
+  };
+
+  const handleApproveTp = (tp: ResolvedTpEntity) => {
+    const res = tpService.approveTp(tp.id, actor);
     addToast({
-      variant: 'success',
-      title: 'Draf TP ditambahkan (Simulasi)',
-      description: `${next.code} dicatat dengan sumber MANUAL dan status DRAFT.`,
+      variant: res.ok ? 'success' : 'warning',
+      title: res.ok ? 'TP berhasil disetujui' : 'Persetujuan TP gagal',
+      description: res.message,
     });
   };
 
-  const columns: ColumnDef<TpRecord>[] = [
+  const handleDuplicateTp = (tp: ResolvedTpEntity) => {
+    const res = tpService.duplicateTpAsDraft(tp.id, actor);
+    addToast({
+      variant: res.ok ? 'success' : 'warning',
+      title: res.ok ? 'TP diduplikasi sebagai draf' : 'Duplikasi TP gagal',
+      description: res.message,
+    });
+    if (res.ok) setDetailTpId(null);
+  };
+
+  const handleConfirmArchive = () => {
+    if (!pendingArchiveTarget) return;
+    const res = pendingArchiveTarget.archived
+      ? tpService.restoreTp(pendingArchiveTarget.id, actor)
+      : tpService.archiveTp(pendingArchiveTarget.id, actor);
+
+    addToast({
+      variant: res.ok ? 'success' : 'warning',
+      title: pendingArchiveTarget.archived
+        ? 'TP berhasil dipulihkan'
+        : 'TP berhasil diarsipkan',
+      description: res.message,
+    });
+
+    if (
+      res.ok &&
+      !pendingArchiveTarget.archived &&
+      detailTpId === pendingArchiveTarget.id
+    ) {
+      setDetailTpId(null);
+    }
+    setPendingArchiveTarget(null);
+  };
+
+  const handleConfirmDelete = () => {
+    if (!pendingDeleteTarget) return;
+    const res = tpService.deleteTp(pendingDeleteTarget.id, actor);
+    addToast({
+      variant: res.ok ? 'success' : 'danger',
+      title: res.ok ? 'TP berhasil dihapus' : 'Penghapusan TP ditolak',
+      description: res.message,
+    });
+    if (res.ok && detailTpId === pendingDeleteTarget.id) {
+      setDetailTpId(null);
+    }
+    setPendingDeleteTarget(null);
+  };
+
+  const handleResetAll = () => {
+    tpService.resetToSeed();
+    documentImportService.resetToSeed();
+    knowledgeBaseService.resetToSeed();
+    setResetModalOpen(false);
+    setDetailTpId(null);
+    setEditingTpId(null);
+    addToast({
+      variant: 'info',
+      title: 'Data Sprint 7 dikembalikan ke awal',
+      description:
+        'Daftar TP, Pustaka Dokumen, Basis Pengetahuan Pedagogis, dan Audit kembali ke data simulasi awal.',
+    });
+  };
+
+  const tabs: Array<{ id: TpWorkspaceTab; label: string }> = [
     {
-      key: 'code',
-      header: 'Kode TP & CP',
-      widthClass: 'w-40',
-      render: (row) => (
-        <div>
-          <p className="font-mono text-xs font-semibold text-slate-900">
-            {row.code}
-          </p>
-          <p className="font-mono text-[11px] text-slate-500 mt-0.5">
-            {row.cpCode}
-          </p>
-        </div>
-      ),
+      id: 'manage',
+      label: `Manajemen TP (${formatNumberID(activeTps.length)})`,
     },
     {
-      key: 'description',
-      header: 'Rumusan Tujuan Pembelajaran',
-      render: (row) => (
-        <div>
-          <p className="text-sm text-slate-800 leading-relaxed">
-            {row.description}
-          </p>
-          <p className="text-xs text-slate-500 mt-1">
-            {row.subject} · {row.phase} · {row.ownerTeacher}
-          </p>
-        </div>
-      ),
+      id: 'generator',
+      label: 'Generator TP Otomatis',
     },
     {
-      key: 'source',
-      header: 'Sumber (A-39)',
-      widthClass: 'w-32',
-      render: (row) => (
-        <Badge variant={tpSourceVariant(row.source)}>{row.source}</Badge>
-      ),
+      id: 'import',
+      label: `Impor Dokumen & Ekstraksi CP (${formatNumberID(docState.documents.length)})`,
     },
     {
-      key: 'status',
-      header: 'Persetujuan (A-42)',
-      widthClass: 'w-32',
-      render: (row) => (
-        <Badge variant={row.status === 'APPROVED' ? 'success' : 'warning'}>
-          {row.status === 'APPROVED' ? 'Disetujui' : 'Draf'}
-        </Badge>
-      ),
+      id: 'kb',
+      label: `Basis Pengetahuan (${formatNumberID(kbState.verbDictionary.length)})`,
+    },
+    {
+      id: 'audit',
+      label: `Riwayat & Audit (${formatNumberID(tpState.auditLogs.length)})`,
     },
   ];
 
   return (
     <div className="space-y-6">
       <ModuleHeader
-        metaText="Kurikulum & Pembelajaran · Zero AI Deterministik (A-29/A-39)"
-        title="Tujuan Pembelajaran (TP)"
-        description="Penyusunan dan persetujuan Tujuan Pembelajaran berbasis templat deterministik dan input manual guru tanpa layanan AI runtime."
+        metaText={`Kurikulum & Pembelajaran · ${institutionSummary.name} · Jenjang ${lockedLevel} · Sprint 7 · Lokal 0-Token AI`}
+        title="Tujuan Pembelajaran (TP), Impor Dokumen & Generator Otomatis"
+        description="Impor dokumen kurikulum resmi (PDF digital, PDF scan OCR, DOCX), ekstraksi & persetujuan CP, generator TP otomatis berbasis aturan pedagogis lokal, manajemen TP, dan kontrak referensi stabil untuk modul ATP."
         viewMode={mode}
         onViewModeChange={setMode}
+        secondaryAction={
+          <div className="flex items-center gap-2 flex-wrap">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setActiveTab('import')}
+              leftIcon={<FileUp className="w-3.5 h-3.5" aria-hidden="true" />}
+            >
+              Impor Dokumen
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setActiveTab('generator')}
+              leftIcon={<Wand2 className="w-3.5 h-3.5" aria-hidden="true" />}
+            >
+              Generator TP
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setResetModalOpen(true)}
+              leftIcon={<RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />}
+            >
+              Reset Simulasi
+            </Button>
+          </div>
+        }
         primaryAction={
           <Button
             size="sm"
-            onClick={() => setModalOpen(true)}
+            onClick={handleOpenCreate}
             leftIcon={<Plus className="w-4 h-4" aria-hidden="true" />}
           >
-            Susun TP (Simulasi)
+            Tambah TP Manual
           </Button>
         }
       />
 
-      <Alert variant="info" title="Kepatuhan Zero AI Runtime">
-        Label <strong>GENERATED</strong> pada kolom sumber TP menandakan penurunan aturan/templat deterministik berbasis struktur CP — bukan keluaran model AI eksternal.
-      </Alert>
-
-      <Card noPadding>
-        <div className="p-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <SearchInput
-            value={table.searchQuery}
-            onChange={table.setSearchQuery}
-            placeholder="Cari kode TP, CP, atau rumusan..."
+      {/* Bar Integrasi CpService & Kontrak ATP Sprint 8 */}
+      <div className="rounded-lg border border-slate-200 bg-white px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-start sm:items-center gap-2.5">
+          <BookOpenCheck
+            className="w-4 h-4 text-[#1E3A8A] shrink-0 mt-0.5 sm:mt-0"
+            aria-hidden="true"
           />
-          <div className="w-full sm:w-52">
-            <Select
-              aria-label="Filter sumber TP"
-              value={sourceFilter}
-              onChange={(e) => {
-                setSourceFilter(e.target.value);
-                table.setPage(1);
-              }}
-              options={[
-                { value: 'ALL', label: 'Semua Sumber TP' },
-                { value: 'GENERATED', label: 'GENERATED (Templat)' },
-                { value: 'MANUAL', label: 'MANUAL' },
-                { value: 'COMBINED', label: 'COMBINED' },
-              ]}
-            />
+          <div className="text-xs">
+            <p className="font-semibold text-slate-900">
+              Terintegrasi dengan CpService (Sprint 6) & Kontrak Referensi ATP
+              (Sprint 8)
+            </p>
+            <p className="text-slate-500">
+              Pemrosesan PDF/DOCX/OCR dan Generator TP berjalan 100% secara
+              lokal berbasis TypeScript & Basis Pengetahuan Pedagogis tanpa API
+              AI berbayar.
+            </p>
           </div>
         </div>
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          <Badge variant="info">Jenjang Terkunci: {lockedLevel}</Badge>
+          {activeCurriculum && (
+            <Badge variant="success">
+              Kurikulum Aktif: {activeCurriculum.code}
+            </Badge>
+          )}
+          <Badge variant="neutral">0 Token AI</Badge>
+        </div>
+      </div>
 
-        <DataTable
-          columns={columns}
-          data={table.paginate(table.filteredData)}
-          rowKey={(row) => row.id}
+      <TpSummaryDashboard
+        stats={stats}
+        institutionName={institutionSummary.name}
+        documentCount={docState.documents.length}
+        importedCpTrackingCount={docState.sourceTrackings.length}
+      />
+
+      {/* Navigasi Tab 5 Workspace Sprint 7 */}
+      <div
+        role="tablist"
+        aria-label="Bagian modul Tujuan Pembelajaran dan Impor Dokumen"
+        className="inline-flex items-center gap-1 p-1 rounded-md bg-slate-100 border border-slate-200 max-w-full overflow-x-auto"
+      >
+        {tabs.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab.id}
+            onClick={() => setActiveTab(tab.id)}
+            className={cn(
+              'px-3.5 py-2 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap shrink-0',
+              activeTab === tab.id
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            )}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {activeTab === 'manage' && (
+        <TpTableSection
+          activeTps={activeTps}
+          archivedTps={archivedTps}
+          curriculums={curriculumState.curriculums}
+          subjects={curriculumState.subjects}
+          phases={phases}
           viewMode={mode}
           onRetry={simulateReload}
+          onOpenDetail={(tp) => setDetailTpId(tp.id)}
+          onEdit={handleOpenEdit}
+          onApprove={handleApproveTp}
+          onDuplicate={handleDuplicateTp}
+          onArchiveOrRestore={(tp) => setPendingArchiveTarget(tp)}
+          onDelete={(tp) => setPendingDeleteTarget(tp)}
+          onOpenGenerator={() => setActiveTab('generator')}
         />
+      )}
 
-        {mode === 'ready' && (
-          <Pagination
-            page={table.page}
-            totalPages={table.totalPages}
-            totalItems={table.totalItems}
-            pageSize={table.pageSize}
-            onPageChange={table.setPage}
-            onPageSizeChange={table.setPageSize}
-          />
-        )}
-      </Card>
+      {activeTab === 'generator' && (
+        <TpGeneratorSection
+          curriculums={curriculumState.curriculums}
+          subjects={curriculumState.subjects}
+          kbState={kbState}
+          actor={actor}
+          onSavedToList={() => setActiveTab('manage')}
+        />
+      )}
 
+      {activeTab === 'import' && (
+        <DocumentImportSection
+          docState={docState}
+          curriculums={curriculumState.curriculums}
+          subjects={curriculumState.subjects}
+          phases={phases}
+          lockedLevel={lockedLevel}
+          actor={actor}
+        />
+      )}
+
+      {activeTab === 'kb' && <KnowledgeBaseSection kbState={kbState} />}
+
+      {activeTab === 'audit' && (
+        <TpAuditAndHistorySection
+          auditLogs={tpState.auditLogs}
+          sourceTrackings={docState.sourceTrackings}
+          importHistory={docState.importHistory}
+        />
+      )}
+
+      {/* Modal Detail TP */}
+      <TpDetailModal
+        tp={detailTp}
+        onClose={() => setDetailTpId(null)}
+        onEdit={handleOpenEdit}
+        onApprove={handleApproveTp}
+        onDuplicate={handleDuplicateTp}
+      />
+
+      {/* Modal Tambah / Ubah TP Manual */}
+      <TpFormModal
+        open={formOpen}
+        editingTp={editingTp}
+        actor={actor}
+        onClose={() => {
+          setFormOpen(false);
+          setEditingTpId(null);
+        }}
+      />
+
+      {/* Modal Konfirmasi Arsip / Pulihkan TP */}
       <Modal
-        open={modalOpen}
-        onClose={() => setModalOpen(false)}
-        title="Tambah Tujuan Pembelajaran (Simulasi)"
-        description="Draf TP baru dicatat dengan status DRAFT sebelum disetujui (A-42)."
+        open={Boolean(pendingArchiveTarget)}
+        onClose={() => setPendingArchiveTarget(null)}
+        title={
+          pendingArchiveTarget?.archived
+            ? 'Konfirmasi Pemulihan TP'
+            : 'Konfirmasi Pengarsipan TP'
+        }
+        description={
+          pendingArchiveTarget?.archived
+            ? 'TP akan dipulihkan ke daftar aktif dengan status Revisi.'
+            : 'TP akan dipindahkan ke Arsip tanpa menghapus riwayat versi maupun referensi CP.'
+        }
         footer={
           <>
-            <Button variant="outline" onClick={() => setModalOpen(false)}>
+            <Button
+              variant="outline"
+              onClick={() => setPendingArchiveTarget(null)}
+            >
               Batal
             </Button>
-            <Button type="submit" form="add-tp-form">
-              Simpan Draf TP
+            <Button
+              variant={pendingArchiveTarget?.archived ? 'primary' : 'danger'}
+              onClick={handleConfirmArchive}
+            >
+              {pendingArchiveTarget?.archived
+                ? 'Ya, Pulihkan TP'
+                : 'Ya, Arsipkan TP'}
             </Button>
           </>
         }
       >
-        <form id="add-tp-form" onSubmit={handleCreate} className="space-y-4">
-          <Select
-            label="Capaian Pembelajaran Induk"
-            value={cpCode}
-            onChange={(e) => setCpCode(e.target.value)}
-            options={[
-              { value: 'CP-MTK-B-01', label: 'CP-MTK-B-01 — Matematika (Bilangan)' },
-              { value: 'CP-MTK-B-02', label: 'CP-MTK-B-02 — Matematika (Pengukuran)' },
-              { value: 'CP-IPAS-B-01', label: 'CP-IPAS-B-01 — IPAS (Pemahaman IPAS)' },
-            ]}
-          />
-          <Input
-            label="Kode TP"
-            required
-            placeholder="Contoh: TP-MTK-B-01.3"
-            value={tpCode}
-            onChange={(e) => setTpCode(e.target.value)}
-          />
-          <Textarea
-            label="Rumusan Tujuan Pembelajaran"
-            required
-            rows={4}
-            placeholder="Tuliskan kompetensi dan lingkup materi secara operasional..."
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-          />
-        </form>
+        {pendingArchiveTarget && (
+          <p className="text-sm text-slate-700 leading-relaxed">
+            {pendingArchiveTarget.archived ? (
+              <>
+                Pulihkan Tujuan Pembelajaran{' '}
+                <strong>{pendingArchiveTarget.code}</strong> kembali ke daftar
+                TP aktif?
+              </>
+            ) : (
+              <>
+                Arsipkan Tujuan Pembelajaran{' '}
+                <strong>{pendingArchiveTarget.code}</strong> ({pendingArchiveTarget.title}
+                )?
+              </>
+            )}
+          </p>
+        )}
+      </Modal>
+
+      {/* Modal Konfirmasi Hapus TP dengan Proteksi ATP */}
+      <Modal
+        open={Boolean(pendingDeleteTarget)}
+        onClose={() => setPendingDeleteTarget(null)}
+        title="Konfirmasi Penghapusan TP"
+        description="Penghapusan permanen TP diblokir apabila telah digunakan pada modul Alur Tujuan Pembelajaran (ATP)."
+        footer={
+          <>
+            <Button
+              variant="outline"
+              onClick={() => setPendingDeleteTarget(null)}
+            >
+              Batal
+            </Button>
+            <Button
+              variant="danger"
+              onClick={handleConfirmDelete}
+              disabled={Boolean(
+                pendingDeleteTarget && pendingDeleteTarget.linkedAtpCount > 0
+              )}
+            >
+              Ya, Hapus TP
+            </Button>
+          </>
+        }
+      >
+        {pendingDeleteTarget && (
+          <div className="space-y-3">
+            {pendingDeleteTarget.linkedAtpCount > 0 ? (
+              <Alert
+                variant="danger"
+                title="Penghapusan Ditolak — TP Sedang Digunakan Modul ATP"
+              >
+                TP <strong>{pendingDeleteTarget.code}</strong> sedang digunakan
+                oleh{' '}
+                <strong>{pendingDeleteTarget.linkedAtpCount} ATP</strong> (
+                {pendingDeleteTarget.linkedAtpCodes.join(', ')}). Gunakan fitur{' '}
+                <strong>Arsipkan</strong> agar struktur ATP tetap utuh.
+              </Alert>
+            ) : (
+              <p className="text-sm text-slate-700 leading-relaxed">
+                Hapus permanen Tujuan Pembelajaran{' '}
+                <strong>{pendingDeleteTarget.code}</strong> (
+                {pendingDeleteTarget.title})? Tindakan ini akan dicatat pada
+                Audit Perubahan.
+              </p>
+            )}
+          </div>
+        )}
+      </Modal>
+
+      {/* Modal Reset Simulasi Sprint 7 */}
+      <Modal
+        open={resetModalOpen}
+        onClose={() => setResetModalOpen(false)}
+        title="Reset Data Simulasi Sprint 7?"
+        description="Seluruh data TP, pustaka dokumen impor, basis pengetahuan pedagogis, dan log audit Sprint 7 akan dikembalikan ke data awal."
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setResetModalOpen(false)}>
+              Batal
+            </Button>
+            <Button variant="danger" onClick={handleResetAll}>
+              Ya, Reset Data Sprint 7
+            </Button>
+          </>
+        }
+      >
+        <p className="text-sm text-slate-700 leading-relaxed">
+          Data Sprint 1–6 (Lembaga, Guru, Peserta Didik, Rombel, Kurikulum, dan
+          CP) tidak diubah oleh aksi reset ini.
+        </p>
       </Modal>
     </div>
   );

@@ -1,143 +1,495 @@
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
+import { BookOpenCheck, Plus, RotateCcw } from 'lucide-react';
 import { ModuleHeader } from '../../components/shared/ModuleHeader';
-import {
-  Badge,
-  Card,
-  DataTable,
-  Pagination,
-  SearchInput,
-  Select,
-} from '../../components/ui';
+import { Alert, Badge, Button, Modal } from '../../components/ui';
+import { useCpState } from '../../hooks/useCpState';
+import { useCurriculumState } from '../../hooks/useCurriculumState';
 import { useDataViewState } from '../../hooks/useDataViewState';
-import { useTableState } from '../../hooks/useTableState';
-import { foundationService } from '../../services/foundationService';
-import type { CpRecord } from '../../types/domain';
-import type { ColumnDef } from '../../types/ui';
+import { useInstitutionState } from '../../hooks/useInstitutionState';
+import { useToast } from '../../hooks/useToast';
+import { cpService } from '../../services/cp/cpService';
+import { curriculumService } from '../../services/curriculum/curriculumService';
+import { getPhasesForInstitutionLevel } from '../../services/curriculum/curriculumValidation';
+import { institutionService } from '../../services/institution/institutionService';
+import type { ResolvedCpEntity } from '../../types/cp';
+import type { MockUserProfile } from '../../types/domain';
+import { cn } from '../../utils/cn';
+import { formatNumberID } from '../../utils/format';
+import { CpAuditLog } from './components/CpAuditLog';
+import { CpDetailModal } from './components/CpDetailModal';
+import { CpFormModal, type CpFormMode } from './components/CpFormModal';
+import { CpSummaryDashboard } from './components/CpSummaryDashboard';
+import { CpTableSection } from './components/CpTableSection';
+import { CpVersionHistorySection } from './components/CpVersionHistorySection';
 
-export function CpModule() {
+type CpTab = 'active' | 'versions' | 'archived' | 'audit';
+
+export interface CpModuleProps {
+  currentProfile: MockUserProfile;
+}
+
+export function CpModule({ currentProfile }: CpModuleProps) {
+  const { addToast } = useToast();
   const { mode, setMode, simulateReload } = useDataViewState('ready');
-  const cps = foundationService.getCps();
-  const [subjectFilter, setSubjectFilter] = useState('ALL');
+  useInstitutionState();
+  const curriculumState = useCurriculumState();
+  const cpState = useCpState();
 
-  const filtered = useMemo(() => {
-    if (subjectFilter === 'ALL') return cps;
-    return cps.filter((c) => c.subject === subjectFilter);
-  }, [cps, subjectFilter]);
+  const institutionSummary = institutionService.getShellSummary();
+  const lockedLevel = curriculumService.getLockedEducationLevel();
+  const activeCurriculum = curriculumService.getActiveCurriculum();
+  const phases = getPhasesForInstitutionLevel(lockedLevel);
 
-  const table = useTableState<CpRecord>({
-    data: filtered,
-    searchFields: (row) => [
-      row.code,
-      row.subject,
-      row.phase,
-      row.element,
-      row.statement,
-    ],
-    initialPageSize: 5,
-  });
+  const [activeTab, setActiveTab] = useState<CpTab>('active');
+  const [formOpen, setFormOpen] = useState(false);
+  const [formMode, setFormMode] = useState<CpFormMode>('create');
+  const [editingCpId, setEditingCpId] = useState<string | null>(null);
+  const [detailCpId, setDetailCpId] = useState<string | null>(null);
+  const [pendingArchiveTarget, setPendingArchiveTarget] =
+    useState<ResolvedCpEntity | null>(null);
+  const [pendingDeleteTarget, setPendingDeleteTarget] =
+    useState<ResolvedCpEntity | null>(null);
+  const [resetModalOpen, setResetModalOpen] = useState(false);
 
-  const columns: ColumnDef<CpRecord>[] = [
+  const actor = {
+    name: currentProfile.name,
+    roleLabel: currentProfile.roleLabel,
+  };
+
+  const resolvedCps = cpService.getResolvedCps();
+  const nonArchivedCps = resolvedCps.filter((cp) => !cp.archived);
+  const archivedCps = resolvedCps.filter((cp) => cp.archived);
+  const stats = cpService.getSummaryStats();
+
+  const editingCp = editingCpId
+    ? resolvedCps.find((cp) => cp.id === editingCpId) ?? null
+    : null;
+  const detailCp = detailCpId
+    ? resolvedCps.find((cp) => cp.id === detailCpId) ?? null
+    : null;
+
+  const defaultCurriculumId =
+    activeCurriculum?.id ??
+    curriculumState.curriculums.find((c) => !c.archived)?.id ??
+    '';
+
+  const handleOpenCreate = () => {
+    setEditingCpId(null);
+    setFormMode('create');
+    setFormOpen(true);
+  };
+
+  const handleOpenEdit = (cp: ResolvedCpEntity) => {
+    setDetailCpId(null);
+    setEditingCpId(cp.id);
+    setFormMode('edit');
+    setFormOpen(true);
+  };
+
+  const handleOpenNewVersion = (cp: ResolvedCpEntity) => {
+    setDetailCpId(null);
+    setEditingCpId(cp.id);
+    setFormMode('new-version');
+    setFormOpen(true);
+  };
+
+  const handleConfirmArchiveAction = () => {
+    if (!pendingArchiveTarget) return;
+    const result = pendingArchiveTarget.archived
+      ? cpService.restoreCp(pendingArchiveTarget.id, actor)
+      : cpService.archiveCp(pendingArchiveTarget.id, actor);
+
+    if (result.ok) {
+      addToast({
+        variant: 'success',
+        title: pendingArchiveTarget.archived
+          ? 'CP berhasil dipulihkan'
+          : 'CP berhasil diarsipkan',
+        description: result.message,
+      });
+      if (
+        !pendingArchiveTarget.archived &&
+        detailCpId === pendingArchiveTarget.id
+      ) {
+        setDetailCpId(null);
+      }
+    } else {
+      addToast({
+        variant: 'warning',
+        title: 'Operasi arsip CP gagal',
+        description: result.message,
+      });
+    }
+    setPendingArchiveTarget(null);
+  };
+
+  const handleConfirmDelete = () => {
+    if (!pendingDeleteTarget) return;
+    const result = cpService.deleteCp(pendingDeleteTarget.id, actor);
+    if (result.ok) {
+      addToast({
+        variant: 'success',
+        title: 'CP berhasil dihapus',
+        description: result.message,
+      });
+      if (detailCpId === pendingDeleteTarget.id) {
+        setDetailCpId(null);
+      }
+    } else {
+      addToast({
+        variant: 'danger',
+        title: 'Penghapusan CP ditolak',
+        description: result.message,
+      });
+    }
+    setPendingDeleteTarget(null);
+  };
+
+  const handleReset = () => {
+    cpService.resetToSeed();
+    setResetModalOpen(false);
+    setDetailCpId(null);
+    setEditingCpId(null);
+    addToast({
+      variant: 'info',
+      title: 'Data CP simulasi dikembalikan',
+      description:
+        'Daftar CP, riwayat versi, arsip, dan audit perubahan kembali ke data awal Sprint 6.',
+    });
+  };
+
+  const multiVersionAndHistoricalCount = resolvedCps.filter(
+    (cp) =>
+      cp.versionHistory.length > 0 ||
+      cp.archived ||
+      cp.curriculumArchived ||
+      cp.curriculumStatus !== 'AKTIF'
+  ).length;
+
+  const tabs: Array<{ id: CpTab; label: string }> = [
     {
-      key: 'code',
-      header: 'Kode CP',
-      widthClass: 'w-36',
-      render: (row) => (
-        <span className="font-mono text-xs font-medium text-slate-800">
-          {row.code}
-        </span>
-      ),
+      id: 'active',
+      label: `Daftar CP (${formatNumberID(nonArchivedCps.length)})`,
     },
     {
-      key: 'subject',
-      header: 'Mapel & Fase',
-      widthClass: 'w-44',
-      render: (row) => (
-        <div>
-          <p className="font-medium text-slate-900">{row.subject}</p>
-          <p className="text-xs text-slate-500">
-            {row.phase} · {row.element}
-          </p>
-        </div>
-      ),
+      id: 'versions',
+      label: `Riwayat Versi & Historis (${formatNumberID(multiVersionAndHistoricalCount)})`,
     },
     {
-      key: 'statement',
-      header: 'Rumusan Capaian Pembelajaran',
-      render: (row) => (
-        <p className="text-sm text-slate-700 leading-relaxed max-w-xl">
-          {row.statement}
-        </p>
-      ),
+      id: 'archived',
+      label: `Arsip CP (${formatNumberID(archivedCps.length)})`,
     },
     {
-      key: 'status',
-      header: 'Versi & Status',
-      widthClass: 'w-36',
-      render: (row) => (
-        <div className="flex items-center gap-2">
-          <span className="text-xs font-mono text-slate-500">{row.version}</span>
-          <Badge variant={row.status === 'AKTIF' ? 'success' : 'warning'}>
-            {row.status === 'AKTIF' ? 'Aktif' : 'Revisi'}
-          </Badge>
-        </div>
-      ),
+      id: 'audit',
+      label: `Audit Perubahan (${formatNumberID(cpState.auditLogs.length)})`,
     },
   ];
 
   return (
     <div className="space-y-6">
       <ModuleHeader
-        metaText="Kurikulum & Pembelajaran · Rujukan Kompetensi"
+        metaText={`Kurikulum & Pembelajaran · ${institutionSummary.name} · Jenjang ${lockedLevel} · Sprint 6 · Persistensi Mock Lokal`}
         title="Capaian Pembelajaran (CP)"
-        description="Daftar Capaian Pembelajaran per mata pelajaran, fase, dan elemen sebagai dasar penurunan Tujuan Pembelajaran (TP)."
+        description="Pengelolaan Capaian Pembelajaran berbasis ID relasi Kurikulum & Mata Pelajaran, manajemen multi-versi, penelusuran CP historis, perlindungan referensi TP, dan audit perubahan."
         viewMode={mode}
         onViewModeChange={setMode}
+        secondaryAction={
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setResetModalOpen(true)}
+            leftIcon={<RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />}
+          >
+            Reset Simulasi
+          </Button>
+        }
+        primaryAction={
+          <Button
+            size="sm"
+            onClick={handleOpenCreate}
+            leftIcon={<Plus className="w-4 h-4" aria-hidden="true" />}
+          >
+            Tambah CP
+          </Button>
+        }
       />
 
-      <Card noPadding>
-        <div className="p-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <SearchInput
-            value={table.searchQuery}
-            onChange={table.setSearchQuery}
-            placeholder="Cari kode CP, elemen, atau rumusan..."
+      {/* Bar Integrasi CurriculumService & Kontrak Referensi TP */}
+      <div className="rounded-lg border border-slate-200 bg-white px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-start sm:items-center gap-2.5">
+          <BookOpenCheck
+            className="w-4 h-4 text-[#1E3A8A] shrink-0 mt-0.5 sm:mt-0"
+            aria-hidden="true"
           />
-          <div className="w-full sm:w-52">
-            <Select
-              aria-label="Filter mata pelajaran CP"
-              value={subjectFilter}
-              onChange={(e) => {
-                setSubjectFilter(e.target.value);
-                table.setPage(1);
-              }}
-              options={[
-                { value: 'ALL', label: 'Semua Mata Pelajaran' },
-                { value: 'Matematika', label: 'Matematika' },
-                { value: 'IPAS', label: 'IPAS' },
-                { value: 'Bahasa Indonesia', label: 'Bahasa Indonesia' },
-              ]}
-            />
+          <div className="text-xs">
+            <p className="font-semibold text-slate-900">
+              Terintegrasi dengan CurriculumService (Relasi ID Stabil)
+            </p>
+            <p className="text-slate-500">
+              Kurikulum, mata pelajaran, dan kesesuaian fase mengacu langsung ke
+              Modul Kurikulum serta menyediakan kontrak referensi stabil untuk
+              Tujuan Pembelajaran (Sprint 7).
+            </p>
           </div>
         </div>
+        <div className="flex items-center gap-2 shrink-0 flex-wrap">
+          <Badge variant="info">Jenjang: {lockedLevel}</Badge>
+          {activeCurriculum && (
+            <Badge variant="success">
+              Kurikulum Aktif: {activeCurriculum.code}
+            </Badge>
+          )}
+        </div>
+      </div>
 
-        <DataTable
-          columns={columns}
-          data={table.paginate(table.filteredData)}
-          rowKey={(row) => row.id}
+      <CpSummaryDashboard
+        stats={stats}
+        institutionName={institutionSummary.name}
+      />
+
+      <div
+        role="tablist"
+        aria-label="Bagian modul Capaian Pembelajaran"
+        className="inline-flex items-center gap-1 p-1 rounded-md bg-slate-100 border border-slate-200 max-w-full overflow-x-auto"
+      >
+        {tabs.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab.id}
+            onClick={() => setActiveTab(tab.id)}
+            className={cn(
+              'px-3.5 py-2 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap shrink-0',
+              activeTab === tab.id
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            )}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
+
+      {activeTab === 'active' && (
+        <CpTableSection
+          cps={nonArchivedCps}
+          curriculums={curriculumState.curriculums}
+          subjects={curriculumState.subjects}
+          phases={phases}
+          viewMode={mode}
+          onRetry={simulateReload}
+          onOpenDetail={(cp) => setDetailCpId(cp.id)}
+          onEdit={handleOpenEdit}
+          onNewVersion={handleOpenNewVersion}
+          onArchiveOrRestore={(cp) => setPendingArchiveTarget(cp)}
+          onDelete={(cp) => setPendingDeleteTarget(cp)}
+        />
+      )}
+
+      {activeTab === 'versions' && (
+        <CpVersionHistorySection
+          cps={resolvedCps}
+          curriculums={curriculumState.curriculums}
+          viewMode={mode}
+          onRetry={simulateReload}
+          onOpenDetail={(cp) => setDetailCpId(cp.id)}
+          onNewVersion={handleOpenNewVersion}
+        />
+      )}
+
+      {activeTab === 'archived' && (
+        <CpTableSection
+          cps={archivedCps}
+          curriculums={curriculumState.curriculums}
+          subjects={curriculumState.subjects}
+          phases={phases}
+          archivedView
+          viewMode={mode}
+          onRetry={simulateReload}
+          onOpenDetail={(cp) => setDetailCpId(cp.id)}
+          onEdit={handleOpenEdit}
+          onNewVersion={handleOpenNewVersion}
+          onArchiveOrRestore={(cp) => setPendingArchiveTarget(cp)}
+          onDelete={(cp) => setPendingDeleteTarget(cp)}
+        />
+      )}
+
+      {activeTab === 'audit' && (
+        <CpAuditLog
+          logs={cpState.auditLogs}
           viewMode={mode}
           onRetry={simulateReload}
         />
+      )}
 
-        {mode === 'ready' && (
-          <Pagination
-            page={table.page}
-            totalPages={table.totalPages}
-            totalItems={table.totalItems}
-            pageSize={table.pageSize}
-            onPageChange={table.setPage}
-            onPageSizeChange={table.setPageSize}
-          />
+      {/* Detail Modal */}
+      <CpDetailModal
+        cp={detailCp}
+        onClose={() => setDetailCpId(null)}
+        onEdit={handleOpenEdit}
+        onNewVersion={handleOpenNewVersion}
+        onArchiveOrRestore={(cp) => {
+          setDetailCpId(null);
+          setPendingArchiveTarget(cp);
+        }}
+        onDelete={(cp) => {
+          setDetailCpId(null);
+          setPendingDeleteTarget(cp);
+        }}
+      />
+
+      {/* Add / Edit / New Version Modal */}
+      <CpFormModal
+        open={formOpen}
+        mode={formMode}
+        targetCp={editingCp}
+        curriculums={curriculumState.curriculums}
+        subjects={curriculumState.subjects}
+        phases={phases}
+        defaultCurriculumId={defaultCurriculumId}
+        actor={actor}
+        onClose={() => {
+          setFormOpen(false);
+          setEditingCpId(null);
+        }}
+      />
+
+      {/* Confirm Archive / Restore Modal */}
+      <Modal
+        open={Boolean(pendingArchiveTarget)}
+        onClose={() => setPendingArchiveTarget(null)}
+        title={
+          pendingArchiveTarget?.archived
+            ? 'Konfirmasi Pemulihan CP'
+            : 'Konfirmasi Pengarsipan CP'
+        }
+        description={
+          pendingArchiveTarget?.archived
+            ? 'CP akan dipulihkan ke daftar CP dengan status Revisi.'
+            : 'CP dipindahkan ke Arsip CP tanpa menghapus riwayat versi maupun referensi historisnya.'
+        }
+        footer={
+          <>
+            <Button
+              variant="outline"
+              onClick={() => setPendingArchiveTarget(null)}
+            >
+              Batal
+            </Button>
+            <Button
+              variant={pendingArchiveTarget?.archived ? 'primary' : 'danger'}
+              onClick={handleConfirmArchiveAction}
+            >
+              {pendingArchiveTarget?.archived
+                ? 'Ya, Pulihkan CP'
+                : 'Ya, Arsipkan CP'}
+            </Button>
+          </>
+        }
+      >
+        {pendingArchiveTarget && (
+          <p className="text-sm text-slate-700 leading-relaxed">
+            {pendingArchiveTarget.archived ? (
+              <>
+                Pulihkan Capaian Pembelajaran{' '}
+                <strong>
+                  {pendingArchiveTarget.code} ({pendingArchiveTarget.version})
+                </strong>{' '}
+                kembali ke daftar CP aktif/revisi?
+              </>
+            ) : (
+              <>
+                Arsipkan Capaian Pembelajaran{' '}
+                <strong>
+                  {pendingArchiveTarget.code} ({pendingArchiveTarget.version})
+                </strong>{' '}
+                pada mata pelajaran{' '}
+                <strong>{pendingArchiveTarget.subjectName}</strong>?
+              </>
+            )}
+          </p>
         )}
-      </Card>
+      </Modal>
+
+      {/* Confirm Delete Modal (with TP Reference Protection) */}
+      <Modal
+        open={Boolean(pendingDeleteTarget)}
+        onClose={() => setPendingDeleteTarget(null)}
+        title="Konfirmasi Penghapusan CP"
+        description="Penghapusan CP hanya diizinkan jika belum digunakan oleh modul Tujuan Pembelajaran (TP)."
+        footer={
+          <>
+            <Button
+              variant="outline"
+              onClick={() => setPendingDeleteTarget(null)}
+            >
+              Batal
+            </Button>
+            <Button
+              variant="danger"
+              onClick={handleConfirmDelete}
+              disabled={Boolean(
+                pendingDeleteTarget && pendingDeleteTarget.linkedTpCount > 0
+              )}
+            >
+              Ya, Hapus CP
+            </Button>
+          </>
+        }
+      >
+        {pendingDeleteTarget && (
+          <div className="space-y-3">
+            {pendingDeleteTarget.linkedTpCount > 0 ? (
+              <Alert
+                variant="danger"
+                title="Penghapusan Ditolak — CP Sedang Digunakan Modul TP"
+              >
+                CP <strong>{pendingDeleteTarget.code}</strong> telah digunakan
+                oleh{' '}
+                <strong>
+                  {pendingDeleteTarget.linkedTpCount} Tujuan Pembelajaran
+                </strong>{' '}
+                ({pendingDeleteTarget.linkedTpCodes.join(', ')}). Gunakan fitur{' '}
+                <strong>Arsipkan</strong> agar referensi TP tetap utuh.
+              </Alert>
+            ) : (
+              <p className="text-sm text-slate-700 leading-relaxed">
+                Hapus permanen Capaian Pembelajaran{' '}
+                <strong>
+                  {pendingDeleteTarget.code} ({pendingDeleteTarget.version})
+                </strong>{' '}
+                pada <strong>{pendingDeleteTarget.subjectName}</strong> (
+                {pendingDeleteTarget.phase})? Tindakan ini akan dicatat pada
+                Audit Perubahan.
+              </p>
+            )}
+          </div>
+        )}
+      </Modal>
+
+      {/* Confirm Reset Simulation */}
+      <Modal
+        open={resetModalOpen}
+        onClose={() => setResetModalOpen(false)}
+        title="Reset Data Capaian Pembelajaran Simulasi?"
+        description="Seluruh perubahan CP, versi baru, arsip, dan audit lokal akan dikembalikan ke data awal Sprint 6."
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setResetModalOpen(false)}>
+              Batal
+            </Button>
+            <Button variant="danger" onClick={handleReset}>
+              Ya, Reset Data
+            </Button>
+          </>
+        }
+      >
+        <p className="text-sm text-slate-700 leading-relaxed">
+          Gunakan fitur ini untuk mengulang pengujian modul Capaian Pembelajaran
+          dari data awal Sprint 6.
+        </p>
+      </Modal>
     </div>
   );
 }

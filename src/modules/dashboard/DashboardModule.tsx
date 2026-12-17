@@ -11,10 +11,14 @@ import {
 } from '../../components/ui';
 import { useDataViewState } from '../../hooks/useDataViewState';
 import { useInstitutionState } from '../../hooks/useInstitutionState';
+import { useLearningGroupState } from '../../hooks/useLearningGroupState';
+import { useStudentState } from '../../hooks/useStudentState';
 import { useTeacherState } from '../../hooks/useTeacherState';
 import { useToast } from '../../hooks/useToast';
 import { foundationService } from '../../services/foundationService';
 import { institutionService } from '../../services/institution/institutionService';
+import { learningGroupService } from '../../services/learningGroup/learningGroupService';
+import { studentService } from '../../services/student/studentService';
 import { teacherService } from '../../services/teacher/teacherService';
 import type { ActivityLogItem, MockUserProfile } from '../../types/domain';
 import type { ModuleId } from '../../types/navigation';
@@ -32,17 +36,22 @@ export function DashboardModule({
 }: DashboardModuleProps) {
   const { addToast } = useToast();
   const { mode, setMode, simulateReload } = useDataViewState('ready');
-  useInstitutionState();
+  const institutionState = useInstitutionState();
   useTeacherState();
+  useStudentState();
+  useLearningGroupState();
 
   const institution = institutionService.getShellSummary();
   const teacherStats = teacherService.getSummaryStats();
-  const students = foundationService.getStudents();
-  const learningGroups = foundationService.getLearningGroups();
+  const studentStats = studentService.getSummaryStats();
+  const learningGroupStats = learningGroupService.getSummaryStats(
+    institutionState.activeAcademicYearId
+  );
   const reportCards = foundationService.getReportCards();
   const activities = foundationService.getRecentActivities();
 
-  const activeStudents = students.filter((s) => s.status === 'AKTIF').length;
+  const activeStudents = studentStats.activeCount;
+  const totalRegisteredStudents = studentStats.totalRegistered;
   const activeTeachers = teacherStats.activeCount;
   const totalRegisteredTeachers = teacherStats.totalRegistered;
   const finalizedReports = reportCards.filter(
@@ -93,7 +102,7 @@ export function DashboardModule({
       id: 'students',
       title: 'Data Peserta Didik',
       detail: 'Kelola buku induk, NISN nol di depan, dan status siswa.',
-      metric: `${formatNumberID(students.length)} sampel`,
+      metric: `${formatNumberID(totalRegisteredStudents)} terdaftar`,
     },
     {
       id: 'tp',
@@ -163,15 +172,15 @@ export function DashboardModule({
             caption="Tersinkronisasi langsung dengan modul Data Guru"
           />
           <StatCard
-            label="Peserta Didik Sampel"
+            label="Peserta Didik Aktif"
             value={formatNumberID(activeStudents)}
-            unit="aktif"
-            caption={`${students.length} total entri lintas 5 status keaktifan`}
+            unit={`dari ${formatNumberID(totalRegisteredStudents)} terdaftar`}
+            caption="Tersinkronisasi langsung dengan modul Data Peserta Didik"
           />
           <StatCard
             label="Rombongan Belajar"
-            value={formatNumberID(learningGroups.length)}
-            unit="kelas"
+            value={formatNumberID(learningGroupStats.activeGroups)}
+            unit={`kelas aktif (${formatNumberID(learningGroupStats.totalEnrolledStudents)} siswa)`}
             caption={`TA ${institution.activeAcademicYear} · Semester ${institution.activeSemester}`}
           />
         </div>
