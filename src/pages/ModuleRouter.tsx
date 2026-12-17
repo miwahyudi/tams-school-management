@@ -43,9 +43,9 @@ export function ModuleRouter({
         />
       );
     case 'institution':
-      return <InstitutionModule />;
+      return <InstitutionModule currentProfile={currentProfile} />;
     case 'teachers':
-      return <TeachersModule />;
+      return <TeachersModule currentProfile={currentProfile} />;
     case 'students':
       return <StudentsModule />;
     case 'learning-groups':

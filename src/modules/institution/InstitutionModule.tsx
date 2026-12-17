@@ -1,239 +1,186 @@
-import { useState, type FormEvent } from 'react';
-import { Save } from 'lucide-react';
+import { useState } from 'react';
+import { RotateCcw } from 'lucide-react';
 import { ModuleHeader } from '../../components/shared/ModuleHeader';
 import { StatCard } from '../../components/shared/StatCard';
-import {
-  Alert,
-  Badge,
-  Button,
-  Card,
-  DataTable,
-  Input,
-  Select,
-  Textarea,
-} from '../../components/ui';
+import { Button, Modal } from '../../components/ui';
 import { useDataViewState } from '../../hooks/useDataViewState';
+import { useInstitutionState } from '../../hooks/useInstitutionState';
 import { useToast } from '../../hooks/useToast';
-import { foundationService } from '../../services/foundationService';
-import type { AcademicPeriod, InstitutionLevel } from '../../types/domain';
-import type { ColumnDef } from '../../types/ui';
+import { institutionService } from '../../services/institution/institutionService';
+import type { MockUserProfile } from '../../types/domain';
+import { cn } from '../../utils/cn';
 import { formatNumberID } from '../../utils/format';
+import { AcademicPeriodManager } from './components/AcademicPeriodManager';
+import { InstitutionAuditLog } from './components/InstitutionAuditLog';
+import { InstitutionProfileForm } from './components/InstitutionProfileForm';
 
-export function InstitutionModule() {
+type InstitutionTab = 'profile' | 'periods' | 'audit';
+
+export interface InstitutionModuleProps {
+  currentProfile: MockUserProfile;
+}
+
+export function InstitutionModule({ currentProfile }: InstitutionModuleProps) {
   const { addToast } = useToast();
   const { mode, setMode, simulateReload } = useDataViewState('ready');
-  const initial = foundationService.getInstitution();
-  const periods = foundationService.getAcademicPeriods();
+  const state = useInstitutionState();
+  const [activeTab, setActiveTab] = useState<InstitutionTab>('profile');
+  const [resetModalOpen, setResetModalOpen] = useState(false);
 
-  const [name, setName] = useState(initial.name);
-  const [npsn, setNpsn] = useState(initial.npsn);
-  const [level, setLevel] = useState<InstitutionLevel>(initial.level);
-  const [principalName, setPrincipalName] = useState(initial.principalName);
-  const [email, setEmail] = useState(initial.email);
-  const [address, setAddress] = useState(initial.address);
-  const [capacity, setCapacity] = useState(String(initial.accountCapacityLimit));
+  const activeYear =
+    state.academicYears.find((ay) => ay.id === state.activeAcademicYearId) ??
+    state.academicYears[0];
 
-  const handleSave = (event: FormEvent) => {
-    event.preventDefault();
+  const actor = {
+    name: currentProfile.name,
+    roleLabel: currentProfile.roleLabel,
+  };
+
+  const handleResetPersistence = () => {
+    institutionService.resetToSeed();
+    setResetModalOpen(false);
     addToast({
-      variant: 'success',
-      title: 'Perubahan simulasi disimpan',
-      description: `Profil ${name} (jenjang ${level}) diperbarui pada state lokal UI.`,
+      variant: 'info',
+      title: 'Data simulasi dikembalikan',
+      description:
+        'Profil lembaga, tahun ajaran, semester, dan log audit dikembalikan ke data awal.',
     });
   };
 
-  const periodColumns: ColumnDef<AcademicPeriod>[] = [
+  const tabs: Array<{ id: InstitutionTab; label: string }> = [
+    { id: 'profile', label: 'Profil & Kepala Sekolah' },
+    { id: 'periods', label: 'Tahun Ajaran & Semester' },
     {
-      key: 'year',
-      header: 'Tahun Ajaran',
-      render: (row) => <span className="font-medium text-slate-900">{row.year}</span>,
-    },
-    {
-      key: 'semester',
-      header: 'Semester',
-      render: (row) => row.semester,
-    },
-    {
-      key: 'range',
-      header: 'Rentang Waktu',
-      render: (row) => (
-        <span className="text-xs text-slate-600 whitespace-nowrap">
-          {row.startDate} – {row.endDate}
-        </span>
-      ),
-    },
-    {
-      key: 'rombel',
-      header: 'Rombel',
-      align: 'right',
-      render: (row) => formatNumberID(row.rombelCount),
-    },
-    {
-      key: 'students',
-      header: 'Peserta Didik',
-      align: 'right',
-      render: (row) => formatNumberID(row.studentCount),
-    },
-    {
-      key: 'status',
-      header: 'Status',
-      render: (row) => (
-        <Badge
-          variant={
-            row.status === 'AKTIF'
-              ? 'success'
-              : row.status === 'TERJADWAL'
-                ? 'info'
-                : 'neutral'
-          }
-        >
-          {row.status === 'AKTIF'
-            ? 'Aktif'
-            : row.status === 'TERJADWAL'
-              ? 'Terjadwal'
-              : 'Arsip'}
-        </Badge>
-      ),
+      id: 'audit',
+      label: `Audit Perubahan (${formatNumberID(state.auditLogs.length)})`,
     },
   ];
 
   return (
     <div className="space-y-6">
       <ModuleHeader
-        metaText="Master & Kelembagaan · Isolasi Satu Lembaga per Instalasi"
+        metaText={`Master & Kelembagaan · Sprint 1 · Persistensi Mock Lokal`}
         title="Manajemen Lembaga"
-        description="Konfigurasi identitas satuan pendidikan, jenjang operasional (PAUD/SD/SMP/SMA), tahun ajaran aktif, dan kuota akun lembaga."
-        viewMode={mode}
-        onViewModeChange={setMode}
+        description="Pengelolaan identitas satuan pendidikan, identitas kepala sekolah, tahun ajaran dan semester aktif, serta audit riwayat perubahan."
+        viewMode={activeTab === 'profile' ? undefined : mode}
+        onViewModeChange={activeTab === 'profile' ? undefined : setMode}
+        secondaryAction={
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => setResetModalOpen(true)}
+            leftIcon={<RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />}
+          >
+            Reset Simulasi
+          </Button>
+        }
       />
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      {/* Institutional Summary KPIs */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <StatCard
-          label="Jenjang Terkonfigurasi"
-          value={level}
-          caption="Menentukan aturan penugasan guru & format raport"
-        />
-        <StatCard
-          label="Batas Kapasitas Akun"
-          value={capacity}
-          unit="akun"
-          caption="Default D-49 adalah 100 akun per lembaga"
+          label="Jenjang Instalasi (Terkunci)"
+          value={state.profile.level}
+          unit={state.profile.schoolStatus === 'NEGERI' ? 'Negeri' : 'Swasta'}
+          caption={`NPSN ${state.profile.npsn} · ${state.profile.regencyCity}`}
         />
         <StatCard
           label="Periode Akademik Aktif"
-          value={`${initial.activeAcademicYear}`}
-          unit={initial.activeSemester}
-          caption="1 periode aktif pada satu waktu"
+          value={activeYear?.year ?? '—'}
+          unit={`Semester ${state.activeSemester}`}
+          caption={`${state.academicYears.length} tahun ajaran tercatat`}
+        />
+        <StatCard
+          label="Kepala Sekolah"
+          value={state.principal.name}
+          caption={
+            state.principal.nip
+              ? `NIP ${state.principal.nip}`
+              : 'NIP belum dicantumkan (opsional)'
+          }
+          className="[&_.text-2xl]:text-base [&_.text-2xl]:leading-snug"
+        />
+        <StatCard
+          label="Rekam Audit Perubahan"
+          value={formatNumberID(state.auditLogs.length)}
+          unit="catatan"
+          caption="Tersimpan persisten di penyimpanan lokal"
         />
       </div>
 
-      <Alert variant="warning" title="Batasan Ruang Lingkup Fondasi">
-        Pengelolaan lintas instalasi dan peran pengelola pusat (O-13) belum diimplementasikan. Perubahan formulir di bawah ini hanya berlaku pada state lokal browser.
-      </Alert>
-
-      <Card
-        title="Identitas Satuan Pendidikan"
-        description="Formulir placeholder menggunakan komponen Input, Select, dan Textarea dari Design System."
+      {/* Section Navigation Tabs */}
+      <div
+        role="tablist"
+        aria-label="Bagian modul Manajemen Lembaga"
+        className="inline-flex items-center gap-1 p-1 rounded-md bg-slate-100 border border-slate-200 max-w-full overflow-x-auto"
       >
-        <form onSubmit={handleSave} className="space-y-5">
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <Input
-              label="Nama Satuan Pendidikan"
-              required
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-            />
-            <Input
-              label="NPSN"
-              required
-              value={npsn}
-              onChange={(e) => setNpsn(e.target.value)}
-              helperText="8 digit kode referensi lembaga (simulasi)"
-            />
-            <Select
-              label="Jenjang Pendidikan"
-              required
-              value={level}
-              onChange={(e) => setLevel(e.target.value as InstitutionLevel)}
-              options={[
-                { value: 'PAUD', label: 'PAUD (Aturan Penugasan D-39)' },
-                { value: 'SD', label: 'Sekolah Dasar (SD)' },
-                { value: 'SMP', label: 'Sekolah Menengah Pertama (SMP)' },
-                { value: 'SMA', label: 'Sekolah Menengah Atas (SMA)' },
-              ]}
-            />
-            <Input
-              label="Kapasitas Maksimal Akun (D-49)"
-              type="number"
-              min={10}
-              max={500}
-              value={capacity}
-              onChange={(e) => setCapacity(e.target.value)}
-              helperText="Nilai baku arsitektur v2.4: 100 akun"
-            />
-            <Input
-              label="Nama Kepala Sekolah"
-              value={principalName}
-              onChange={(e) => setPrincipalName(e.target.value)}
-            />
-            <Input
-              label="Email Resmi Lembaga"
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-            />
-          </div>
+        {tabs.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === tab.id}
+            onClick={() => setActiveTab(tab.id)}
+            className={cn(
+              'px-3.5 py-2 text-xs font-medium rounded transition-colors cursor-pointer whitespace-nowrap shrink-0',
+              activeTab === tab.id
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            )}
+          >
+            {tab.label}
+          </button>
+        ))}
+      </div>
 
-          <Textarea
-            label="Alamat Lengkap Satuan Pendidikan"
-            rows={3}
-            value={address}
-            onChange={(e) => setAddress(e.target.value)}
-          />
+      {activeTab === 'profile' && (
+        <InstitutionProfileForm
+          profile={state.profile}
+          principal={state.principal}
+          actor={actor}
+        />
+      )}
 
-          <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-200">
-            <Button
-              variant="outline"
-              onClick={() => {
-                setName(initial.name);
-                setNpsn(initial.npsn);
-                setLevel(initial.level);
-                setPrincipalName(initial.principalName);
-                setEmail(initial.email);
-                setAddress(initial.address);
-                setCapacity(String(initial.accountCapacityLimit));
-                addToast({
-                  variant: 'info',
-                  title: 'Formulir dikembalikan',
-                  description: 'Data lembaga kembali ke nilai awal simulasi.',
-                });
-              }}
-            >
-              Reset
-            </Button>
-            <Button
-              type="submit"
-              leftIcon={<Save className="w-4 h-4" aria-hidden="true" />}
-            >
-              Simpan Simulasi
-            </Button>
-          </div>
-        </form>
-      </Card>
-
-      <Card
-        title="Daftar Tahun Ajaran & Semester"
-        description="Riwayat periode akademik lembaga beserta jumlah rombongan belajar."
-        noPadding
-      >
-        <DataTable
-          columns={periodColumns}
-          data={periods}
-          rowKey={(row) => row.id}
+      {activeTab === 'periods' && (
+        <AcademicPeriodManager
+          academicYears={state.academicYears}
+          semesters={state.semesters}
+          activeAcademicYearId={state.activeAcademicYearId}
+          activeSemester={state.activeSemester}
+          actor={actor}
           viewMode={mode}
           onRetry={simulateReload}
         />
-      </Card>
+      )}
+
+      {activeTab === 'audit' && (
+        <InstitutionAuditLog
+          logs={state.auditLogs}
+          viewMode={mode}
+          onRetry={simulateReload}
+        />
+      )}
+
+      <Modal
+        open={resetModalOpen}
+        onClose={() => setResetModalOpen(false)}
+        title="Reset Data Simulasi Manajemen Lembaga?"
+        description="Seluruh perubahan profil, tahun ajaran baru, semester aktif, dan riwayat audit di penyimpanan lokal akan dikembalikan ke kondisi awal."
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setResetModalOpen(false)}>
+              Batal
+            </Button>
+            <Button variant="danger" onClick={handleResetPersistence}>
+              Ya, Reset Data
+            </Button>
+          </>
+        }
+      >
+        <p className="text-sm text-slate-700 leading-relaxed">
+          Gunakan fitur ini hanya untuk mengulang pengujian simulasi Sprint 1 dari kondisi awal.
+        </p>
+      </Modal>
     </div>
   );
 }

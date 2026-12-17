@@ -10,8 +10,12 @@ import {
   LoadingState,
 } from '../../components/ui';
 import { useDataViewState } from '../../hooks/useDataViewState';
+import { useInstitutionState } from '../../hooks/useInstitutionState';
+import { useTeacherState } from '../../hooks/useTeacherState';
 import { useToast } from '../../hooks/useToast';
 import { foundationService } from '../../services/foundationService';
+import { institutionService } from '../../services/institution/institutionService';
+import { teacherService } from '../../services/teacher/teacherService';
 import type { ActivityLogItem, MockUserProfile } from '../../types/domain';
 import type { ModuleId } from '../../types/navigation';
 import type { ColumnDef } from '../../types/ui';
@@ -28,16 +32,19 @@ export function DashboardModule({
 }: DashboardModuleProps) {
   const { addToast } = useToast();
   const { mode, setMode, simulateReload } = useDataViewState('ready');
+  useInstitutionState();
+  useTeacherState();
 
-  const institution = foundationService.getInstitution();
-  const teachers = foundationService.getTeachers();
+  const institution = institutionService.getShellSummary();
+  const teacherStats = teacherService.getSummaryStats();
   const students = foundationService.getStudents();
   const learningGroups = foundationService.getLearningGroups();
   const reportCards = foundationService.getReportCards();
   const activities = foundationService.getRecentActivities();
 
   const activeStudents = students.filter((s) => s.status === 'AKTIF').length;
-  const activeTeachers = teachers.filter((t) => t.accountStatus === 'AKTIF').length;
+  const activeTeachers = teacherStats.activeCount;
+  const totalRegisteredTeachers = teacherStats.totalRegistered;
   const finalizedReports = reportCards.filter(
     (r) => r.lockStatus === 'FINAL_SNAPSHOT'
   ).length;
@@ -152,8 +159,8 @@ export function DashboardModule({
           <StatCard
             label="Pendidik Aktif"
             value={formatNumberID(activeTeachers)}
-            unit={`dari ${teachers.length} terdaftar`}
-            caption="Mencakup Kepala Sekolah, Wali Kelas, dan Guru Mapel"
+            unit={`dari ${totalRegisteredTeachers} terdaftar`}
+            caption="Tersinkronisasi langsung dengan modul Data Guru"
           />
           <StatCard
             label="Peserta Didik Sampel"
