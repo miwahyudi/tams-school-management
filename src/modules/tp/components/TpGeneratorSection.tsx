@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -43,6 +43,7 @@ export interface TpGeneratorSectionProps {
   subjects: SubjectEntity[];
   kbState: PedagogicalKnowledgeBaseState;
   actor: AuditActor;
+  initialCpId?: string;
   onSavedToList: () => void;
 }
 
@@ -51,6 +52,7 @@ export function TpGeneratorSection({
   subjects,
   kbState,
   actor,
+  initialCpId,
   onSavedToList,
 }: TpGeneratorSectionProps) {
   const { addToast } = useToast();
@@ -65,8 +67,20 @@ export function TpGeneratorSection({
   const [selectedPhase, setSelectedPhase] = useState<string>('ALL');
   const [selectedElement, setSelectedElement] = useState<string>('ALL');
   const [selectedCpId, setSelectedCpId] = useState<string>(
-    () => cpCatalog[0]?.cpId ?? ''
+    () => initialCpId || cpCatalog[0]?.cpId || ''
   );
+
+  useEffect(() => {
+    if (!initialCpId) return;
+    const match = cpCatalog.find((c) => c.cpId === initialCpId);
+    if (match) {
+      setSelectedCurriculumId(match.curriculumId);
+      setSelectedSubjectId('ALL');
+      setSelectedPhase('ALL');
+      setSelectedElement('ALL');
+      setSelectedCpId(match.cpId);
+    }
+  }, [initialCpId, cpCatalog]);
   const [preferredCount, setPreferredCount] = useState<number>(3);
   const [targetComplexity, setTargetComplexity] = useState<
     'AUTO' | ComplexityLevel

@@ -1,4 +1,5 @@
 import express from 'express';
+import http from 'node:http';
 import multer from 'multer';
 import path from 'node:path';
 import { createServer as createViteServer } from 'vite';
@@ -45,6 +46,7 @@ const upload = multer({
 
 async function startServer() {
   const app = express();
+  const httpServer = http.createServer(app);
 
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
@@ -251,7 +253,12 @@ async function startServer() {
   // Mount Vite middleware in development, static dist/ in production
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: {
+          server: httpServer,
+        },
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -263,7 +270,7 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, HOST, () => {
+  httpServer.listen(PORT, HOST, () => {
     console.log(`[TAMS Phase 0] Server listening on http://${HOST}:${PORT}`);
   });
 }

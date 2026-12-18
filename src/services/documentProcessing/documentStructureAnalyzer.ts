@@ -89,24 +89,63 @@ function normalizePhaseString(raw: string): string {
   return `Fase ${second}`;
 }
 
+const DECREE_LEADING_LINE_REGEX =
+  /^(?:MENIMBANG|MENGINGAT|MEMPERHATIKAN|MEMUTUSKAN|MENETAPKAN|KESATU|KEDUA|KETIGA|KEEMPAT|KELIMA|KEENAM|KETUJUH|KEDELAPAN|KESEMBILAN|KESEPULUH|DITETAPKAN\s+DI|SALINAN|LAMPIRAN\s+[IVX0-9]+|KEPALA\s+BADAN\s+STANDAR)\b/i;
+
+function isDecreeOrHeaderPage(page: ExtractedPageContent): boolean {
+  const cleanText = (page.correctedText ?? page.text)
+    .replace(/\|/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const hasDecreeKeywords =
+    /\b(?:MENIMBANG|MENGINGAT|MEMUTUSKAN|MENETAPKAN|DITETAPKAN\s+DI)\b/i.test(
+      cleanText
+    ) ||
+    /\b(?:KESATU|KEDUA|KETIGA|KEEMPAT|KELIMA|KEENAM|KETUJUH|KEDELAPAN)\s*:/i.test(
+      cleanText
+    );
+  if (!hasDecreeKeywords) return false;
+
+  const hasActualCpContent =
+    /\b(?:Lingkup\s+Capaian\s+Pembelajaran|Deskripsi\s+Lingkup\s+Capaian|Subelemen|Elemen\s*[:\-–]|Rumusan\s+CP|CP-[A-Z0-9]{2,12}-[A-F])\b/i.test(
+      cleanText
+    ) ||
+    /\b(?:pada|di)\s+akhir\s+fase\s+(?:fondasi|[a-f])[\s,:-]+(?:peserta\s+didik|murid|anak|siswa)\b/i.test(
+      cleanText
+    );
+
+  return !hasActualCpContent;
+}
+
+function isRepeatedLampiranBannerLine(line: string): boolean {
+  return /^(?:SALINAN|LAMPIRAN\s+[IVX0-9]+|KEPUTUSAN\s+KEPALA\s+BADAN|NOMOR\s+\d+\/|TENTANG\b|CAPAIAN\s+PEMBELAJARAN\s+PADA\s+PENDIDIKAN\s+ANAK\s+USIA\s+DINI)/i.test(
+    line.trim()
+  );
+}
+
 function updateContextFromLine(line: string, ctx: RunningDocumentContext): void {
-  // Deteksi jenjang eksplisit
-  if (/jenjang|satuan pendidikan|tingkat pendidikan|lampiran/i.test(line)) {
+  const cleanLine = line.replace(/\|/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!cleanLine || isRepeatedLampiranBannerLine(cleanLine) || DECREE_LEADING_LINE_REGEX.test(cleanLine)) {
+    return;
+  }
+
+  // Abaikan kalimat transisi PAUD ke SD agar tidak menggeser konteks ke jenjang SD
+  const lineWithoutTransition = cleanLine.replace(
+    /\b(?:dari|transisi|kesiapan)\s+PAUD\s+ke\s+SD\b/gi,
+    ' '
+  );
+
+  // Deteksi jenjang eksplisit dari heading/struktur CP
+  if (
+    /^(?:\d+\.\s*)?(?:JENJANG|SATUAN PENDIDIKAN|CAPAIAN PEMBELAJARAN)\b/i.test(
+      lineWithoutTransition
+    ) ||
+    /\b(SD\/MI|SMP\/MTs|SMA\/MA|SMK\/MAK|SEKOLAH DASAR|SEKOLAH MENENGAH PERTAMA|SEKOLAH MENENGAH ATAS)\b/i.test(
+      lineWithoutTransition
+    )
+  ) {
     for (const lp of LEVEL_PATTERNS) {
-      if (lp.regex.test(line)) {
-        ctx.currentLevel = lp.level;
-        ctx.detectedLevels.add(lp.level);
-        break;
-      }
-    }
-  } else {
-    for (const lp of LEVEL_PATTERNS) {
-      if (
-        /\b(SD\/MI|SMP\/MTs|SMA\/MA|SEKOLAH DASAR|SEKOLAH MENENGAH)\b/i.test(
-          line
-        ) &&
-        lp.regex.test(line)
-      ) {
+      if (lp.regex.test(lineWithoutTransition)) {
         ctx.currentLevel = lp.level;
         ctx.detectedLevels.add(lp.level);
         break;
@@ -115,7 +154,7 @@ function updateContextFromLine(line: string, ctx: RunningDocumentContext): void 
   }
 
   // Deteksi Mata Pelajaran
-  const subjectMatch = line.match(
+  const subjectMatch = cleanLine.match(
     /^(?:MATA PELAJARAN|MAPEL|BIDANG STUDI)\s*[:\-–]\s*(.+)$/i
   );
   if (subjectMatch?.[1]) {
@@ -123,37 +162,64 @@ function updateContextFromLine(line: string, ctx: RunningDocumentContext): void 
       .replace(/\(.*?\)\s*$/, '')
       .trim();
   } else {
-    const cpHeadingSubject = line.match(
+    const cpHeadingSubject = cleanLine.match(
       /^CAPAIAN PEMBELAJARAN\s+(?:MATA PELAJARAN\s+)?([A-Za-zÀ-ÿ\s&(),-]{3,65})$/i
     );
     if (
       cpHeadingSubject?.[1] &&
-      !/^(UMUM|PER ELEMEN|BERDASARKAN)/i.test(cpHeadingSubject[1].trim())
+      !/^(UMUM|PER ELEMEN|BERDASARKAN|JENJANG|FASE|TAHUN|KELAS|PENDIDIKAN|PADA|DI|YANG|TERSEBUT|MERUPAKAN|ADALAH|UNTUK|DALAM|SEBAGAI|DARI)\b/i.test(
+        cpHeadingSubject[1].trim()
+      ) &&
+      !/\b(?:hingga|sampai|adalah|merupakan)\b/i.test(cpHeadingSubject[1])
     ) {
       ctx.currentSubjectText = cpHeadingSubject[1].trim();
     }
   }
 
-  // Deteksi Fase
-  const phaseMatch = line.match(PHASE_REGEX);
-  if (phaseMatch?.[1]) {
-    const normalizedPhase = normalizePhaseString(phaseMatch[1]);
-    ctx.currentPhase = normalizedPhase;
-    const inferred = inferLevelFromPhase(normalizedPhase);
-    if (inferred) {
-      ctx.currentLevel = inferred;
-      ctx.detectedLevels.add(inferred);
+  // Deteksi Fase hanya dari penanda struktur/outcome resmi, bukan penyebutan lintas-fase dalam paragraf pengantar
+  const hasPhaseCell =
+    line.includes('|') &&
+    line
+      .split('|')
+      .some((cell) =>
+        /^(?:\d+\.\s*)?FASE\s+(?:FONDASI|[A-F])(?:\s*\([^)]*\))?$/i.test(
+          cell.trim()
+        )
+      );
+  const isStructuredPhaseHeading =
+    /^(?:\d+\.\s*)?(?:FASE\s+(?:FONDASI|[A-F]))\s*(?:\(|:|–|-|$)/i.test(
+      cleanLine
+    ) ||
+    /^(?:pada|di)\s+akhir\s+fase\s+(?:fondasi|[a-f])[\s,:-]+(?:peserta\s+didik|murid|anak|siswa)\b/i.test(
+      cleanLine
+    ) ||
+    hasPhaseCell;
+
+  if (isStructuredPhaseHeading) {
+    const phaseMatch = cleanLine.match(PHASE_REGEX);
+    if (phaseMatch?.[1]) {
+      const normalizedPhase = normalizePhaseString(phaseMatch[1]);
+      ctx.currentPhase = normalizedPhase;
+      const inferred = inferLevelFromPhase(normalizedPhase);
+      if (inferred) {
+        ctx.currentLevel = inferred;
+        ctx.detectedLevels.add(inferred);
+      }
     }
   }
 
   // Deteksi Tingkat/Kelas
-  const gradeMatch = line.match(GRADE_REGEX);
+  const gradeMatch = cleanLine.match(GRADE_REGEX);
   if (gradeMatch?.[1]) {
     ctx.currentGradeLevel = gradeMatch[1].trim();
   }
 
-  // Deteksi Elemen
-  const elementMatch = line.match(/^ELEMEN\s*[:\-–]\s*(.+)$/i);
+  // Deteksi Elemen (mendukung "Elemen: Bilangan" maupun heading "Elemen Bilangan")
+  const elementMatch =
+    cleanLine.match(/^ELEMEN\s*[:\-–]\s*(.+)$/i) ??
+    (cleanLine.length <= 65 && !/[.?!]$/.test(cleanLine)
+      ? cleanLine.match(/^ELEMEN\s+([A-Za-zÀ-ÿ0-9\s,&()/-]{2,55})$/i)
+      : null);
   if (elementMatch?.[1]) {
     ctx.currentElement = elementMatch[1].trim();
   }
@@ -168,6 +234,9 @@ const tabularCpPattern: DocumentPatternParser = {
   parsePage(page, ctx) {
     const blocks: AnalyzedCpBlock[] = [];
     const tpHints: ExtractedTpHint[] = [];
+    if (isDecreeOrHeaderPage(page)) {
+      return { blocks, tpHints };
+    }
     const effectiveText = (page.correctedText ?? page.text).trim();
     const lines = effectiveText
       .split(/\r?\n/)
@@ -177,6 +246,9 @@ const tabularCpPattern: DocumentPatternParser = {
     for (const line of lines) {
       updateContextFromLine(line, ctx);
       if (!line.includes('|')) continue;
+      if (DECREE_LEADING_LINE_REGEX.test(line) || isRepeatedLampiranBannerLine(line)) {
+        continue;
+      }
 
       const cells = line
         .split('|')
@@ -184,11 +256,12 @@ const tabularCpPattern: DocumentPatternParser = {
         .filter(Boolean);
       if (cells.length < 2) continue;
 
-      // Lewati baris header tabel
+      // Lewati baris header tabel atau baris keputusan
       if (
         /^elemen$/i.test(cells[0]) ||
         /^capaian pembelajaran$/i.test(cells[cells.length - 1]) ||
-        /^no\.?$/i.test(cells[0])
+        /^no\.?$/i.test(cells[0]) ||
+        DECREE_LEADING_LINE_REGEX.test(cells[0])
       ) {
         continue;
       }
@@ -207,6 +280,11 @@ const tabularCpPattern: DocumentPatternParser = {
           phase = normalizePhaseString(firstPhase[1]);
           element = cells[1];
           description = cells[2];
+        } else if (/^\d+\.?$/.test(cells[0]) || CP_CODE_REGEX.test(cells[0])) {
+          element = cells[1];
+          description = CP_CODE_REGEX.test(cells[0])
+            ? `${cells[0]} ${cells[2]}`
+            : cells[2];
         } else {
           subjectText = cells[0];
           element = cells[1];
@@ -234,6 +312,17 @@ const tabularCpPattern: DocumentPatternParser = {
       }
 
       if (description.length < 25) continue;
+      // Hindari false-positive pecahan kalimat prosa PDF dua kolom yang terpisah "|"
+      if (
+        cells.length === 2 &&
+        !/^(?:pada|di)\s+akhir\s+fase|\b(?:peserta\s+didik|murid|siswa)\b/i.test(
+          description
+        ) &&
+        !CP_CODE_REGEX.test(line) &&
+        (element.length > 70 || /^[a-z]/.test(element))
+      ) {
+        continue;
+      }
 
       const codeMatch = `${element} ${description}`.match(CP_CODE_REGEX);
       const jpMatch = line.match(JP_REGEX);
@@ -269,6 +358,9 @@ const labeledParagraphPattern: DocumentPatternParser = {
   parsePage(page, ctx) {
     const blocks: AnalyzedCpBlock[] = [];
     const tpHints: ExtractedTpHint[] = [];
+    if (isDecreeOrHeaderPage(page)) {
+      return { blocks, tpHints };
+    }
     const effectiveText = (page.correctedText ?? page.text).trim();
     const lines = effectiveText
       .split(/\r?\n/)
@@ -277,6 +369,9 @@ const labeledParagraphPattern: DocumentPatternParser = {
 
     for (let i = 0; i < lines.length; i += 1) {
       const line = lines[i];
+      if (DECREE_LEADING_LINE_REGEX.test(line) || isRepeatedLampiranBannerLine(line)) {
+        continue;
+      }
       if (line.includes('|')) {
         updateContextFromLine(line, ctx);
         continue;
@@ -300,27 +395,59 @@ const labeledParagraphPattern: DocumentPatternParser = {
       const explicitCp = line.match(
         /^(?:CAPAIAN PEMBELAJARAN|RUMUSAN CP|DESKRIPSI CP|CP)\s*[:\-–]\s*(.+)$/i
       );
-      // Kasus B: Paragraf yang diawali kode CP atau frasa baku "Peserta didik ..." setelah konteks Elemen/Fase
+      // Kasus A2: Label `Capaian Pembelajaran:` berdiri sendiri lalu rumusan di baris berikutnya
+      const explicitCpHeaderOnly =
+        /^(?:CAPAIAN PEMBELAJARAN|RUMUSAN CP|DESKRIPSI CP)\s*[:\-–]?$/i.test(
+          line
+        ) && i + 1 < lines.length;
+      // Kasus B: Paragraf yang diawali kode CP, frasa "Pada akhir fase X, peserta didik/murid...", atau "Peserta didik/Murid..."
       const codePrefix = line.match(CP_CODE_REGEX);
+      const isEndOfPhaseOutcomeSentence =
+        /^(?:pada|di)\s+akhir\s+fase\s+(?:fondasi|[a-f])[\s,:-]+(?:peserta\s+didik|murid|anak|siswa)\b/i.test(
+          line
+        ) && line.length >= 35;
       const isStudentOutcomeSentence =
-        /^peserta didik\b/i.test(line) && line.length >= 35;
+        /^(?:peserta\s+didik|murid|siswa)\b/i.test(line) && line.length >= 30;
+      const isElementGuidedOutcome =
+        Boolean(ctx.currentElement) &&
+        line.length >= 45 &&
+        !line.endsWith(':') &&
+        !/^(JENJANG|MATA PELAJARAN|MAPEL|FASE|ELEMEN|BAB|LAMPIRAN|KELAS|NO\.?)\b/i.test(
+          line
+        ) &&
+        /\b(?:peserta\s+didik|murid)\b/i.test(line);
 
-      if (!explicitCp && !codePrefix && !isStudentOutcomeSentence) {
+      if (
+        !explicitCp &&
+        !explicitCpHeaderOnly &&
+        !codePrefix &&
+        !isEndOfPhaseOutcomeSentence &&
+        !isStudentOutcomeSentence &&
+        !isElementGuidedOutcome
+      ) {
         continue;
       }
 
-      let rawDesc = explicitCp ? explicitCp[1].trim() : line;
+      let rawDesc = explicitCp
+        ? explicitCp[1].trim()
+        : explicitCpHeaderOnly
+          ? ''
+          : line;
       // Gabungkan baris lanjutan paragraf bila bukan heading/label baru
       let j = i + 1;
       while (
         j < lines.length &&
         !lines[j].includes('|') &&
-        !/^(JENJANG|MATA PELAJARAN|MAPEL|FASE|ELEMEN|CAPAIAN PEMBELAJARAN|TUJUAN PEMBELAJARAN|TP|BAB|CP-)/i.test(
+        !/^(JENJANG|MATA PELAJARAN|MAPEL|FASE|ELEMEN|SUB\s*ELEMEN|CAPAIAN PEMBELAJARAN|RUMUSAN CP|DESKRIPSI CP|TUJUAN PEMBELAJARAN|TP|BAB|LAMPIRAN|KELAS|CP-)/i.test(
           lines[j]
         ) &&
-        !/^peserta didik\b/i.test(lines[j])
+        !/^(?:pada|di)\s+akhir\s+fase\b/i.test(lines[j]) &&
+        !/^(?:peserta\s+didik|murid)\b/i.test(lines[j])
       ) {
-        rawDesc = `${rawDesc} ${lines[j]}`.trim();
+        if (!rawDesc) {
+          updateContextFromLine(lines[j], ctx);
+        }
+        rawDesc = rawDesc ? `${rawDesc} ${lines[j]}`.trim() : lines[j];
         j += 1;
       }
       i = j - 1;
@@ -416,6 +543,11 @@ export interface AnalyzeDocumentParams {
   pages: ExtractedPageContent[];
   subjects: SubjectEntity[];
   extractionMethod: ExtractionMethod;
+  /**
+   * Jika false (misal NO_CP_CONTENT_FOR_INSTALLATION_LEVEL), ekstraksi kandidat CP
+   * untuk jenjang instalasi diblokir ketat sehingga 0 kandidat CP masuk ke staging/impor.
+   */
+  allowLockedLevelExtraction?: boolean;
 }
 
 export interface AnalyzeDocumentOutput {
@@ -441,11 +573,23 @@ export function analyzeDocumentStructure(
   const allTpHints: ExtractedTpHint[] = [];
 
   for (const page of params.pages) {
+    let pageEndCtx: RunningDocumentContext = ctx;
     for (const parser of patternRegistry) {
-      const parsed = parser.parsePage(page, ctx);
+      const parserCtx: RunningDocumentContext = {
+        ...ctx,
+        detectedLevels: new Set(ctx.detectedLevels),
+      };
+      const parsed = parser.parsePage(page, parserCtx);
       rawBlocks.push(...parsed.blocks);
       allTpHints.push(...parsed.tpHints);
+      pageEndCtx = parserCtx;
     }
+    ctx.currentLevel = pageEndCtx.currentLevel;
+    ctx.currentPhase = pageEndCtx.currentPhase;
+    ctx.currentGradeLevel = pageEndCtx.currentGradeLevel;
+    ctx.currentSubjectText = pageEndCtx.currentSubjectText;
+    ctx.currentElement = pageEndCtx.currentElement;
+    pageEndCtx.detectedLevels.forEach((lvl) => ctx.detectedLevels.add(lvl));
   }
 
   // Deduplikasi blok identik pada halaman yang sama
@@ -460,16 +604,29 @@ export function analyzeDocumentStructure(
   const allowedPhasesForLockedLevel = getPhasesForInstitutionLevel(
     params.lockedLevel
   );
+  const allowExtractionForLockedLevel =
+    params.allowLockedLevelExtraction !== false;
 
   let skippedOtherLevelCount = 0;
   const candidates: ExtractedCpCandidate[] = [];
 
   uniqueBlocks.forEach((block, index) => {
+    if (!allowExtractionForLockedLevel) {
+      if (block.detectedLevel && block.detectedLevel !== params.lockedLevel) {
+        skippedOtherLevelCount += 1;
+      }
+      return;
+    }
+
     const blockLevel = block.detectedLevel;
     const matchesLockedLevel =
       blockLevel === params.lockedLevel ||
       (blockLevel === null &&
-        (!block.phase || allowedPhasesForLockedLevel.includes(block.phase)));
+        ((Boolean(block.phase) &&
+          allowedPhasesForLockedLevel.includes(block.phase)) ||
+          (!block.phase &&
+            (ctx.detectedLevels.size === 0 ||
+              ctx.detectedLevels.has(params.lockedLevel)))));
 
     if (!matchesLockedLevel) {
       skippedOtherLevelCount += 1;

@@ -1,47 +1,92 @@
-import { useState } from 'react';
-import { Lock, Plus, RotateCcw } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { FileUp, Lock, Plus, RotateCcw } from 'lucide-react';
+import {
+  CurriculumPipelineBar,
+  type PipelineNavigationOptions,
+} from '../../components/shared/CurriculumPipelineBar';
 import { ModuleHeader } from '../../components/shared/ModuleHeader';
 import { Alert, Badge, Button, Modal } from '../../components/ui';
 import { useCurriculumState } from '../../hooks/useCurriculumState';
 import { useDataViewState } from '../../hooks/useDataViewState';
+import { useDocumentImportState } from '../../hooks/useDocumentImportState';
 import { useInstitutionState } from '../../hooks/useInstitutionState';
 import { useLearningGroupState } from '../../hooks/useLearningGroupState';
 import { useToast } from '../../hooks/useToast';
 import { curriculumService } from '../../services/curriculum/curriculumService';
-import { formatCurriculumStatusLabel } from '../../services/curriculum/curriculumValidation';
+import {
+  formatCurriculumStatusLabel,
+  getPhasesForInstitutionLevel,
+} from '../../services/curriculum/curriculumValidation';
+import { documentImportService } from '../../services/documentProcessing/documentImportService';
 import { institutionService } from '../../services/institution/institutionService';
 import type { CurriculumEntity } from '../../types/curriculum';
 import type { MockUserProfile } from '../../types/domain';
+import type { ModuleId } from '../../types/navigation';
 import { cn } from '../../utils/cn';
 import { formatNumberID } from '../../utils/format';
 import { CurriculumAuditLog } from './components/CurriculumAuditLog';
 import { CurriculumDetailModal } from './components/CurriculumDetailModal';
+import { CurriculumDocumentsSection } from './components/CurriculumDocumentsSection';
 import { CurriculumFormModal } from './components/CurriculumFormModal';
 import { CurriculumStructureSection } from './components/CurriculumStructureSection';
 import { CurriculumSummaryDashboard } from './components/CurriculumSummaryDashboard';
 import { CurriculumTableSection } from './components/CurriculumTableSection';
 import { SubjectManagerSection } from './components/SubjectManagerSection';
 
-type CurriculumTab = 'curriculums' | 'structure' | 'subjects' | 'archived' | 'audit';
+type CurriculumTab =
+  | 'curriculums'
+  | 'documents'
+  | 'structure'
+  | 'subjects'
+  | 'archived'
+  | 'audit';
 
 export interface CurriculumModuleProps {
   currentProfile: MockUserProfile;
+  onNavigate: (moduleId: ModuleId, options?: PipelineNavigationOptions) => void;
+  navIntent?: {
+    tab?: string;
+    documentId?: string;
+    nonce: number;
+  } | null;
 }
 
-export function CurriculumModule({ currentProfile }: CurriculumModuleProps) {
+export function CurriculumModule({
+  currentProfile,
+  onNavigate,
+  navIntent,
+}: CurriculumModuleProps) {
   const { addToast } = useToast();
   const { mode, setMode, simulateReload } = useDataViewState('ready');
   const institutionState = useInstitutionState();
   useLearningGroupState();
   const curriculumState = useCurriculumState();
+  const docState = useDocumentImportState();
 
   const institutionSummary = institutionService.getShellSummary();
   const lockedLevel = curriculumService.getLockedEducationLevel();
   const activeCurriculum = curriculumService.getActiveCurriculum();
+  const phases = getPhasesForInstitutionLevel(lockedLevel);
 
-  const [activeTab, setActiveTab] = useState<CurriculumTab>('curriculums');
+  const [activeTab, setActiveTab] = useState<CurriculumTab>(() =>
+    navIntent?.tab === 'documents' ? 'documents' : 'curriculums'
+  );
+  const [uploadTrigger, setUploadTrigger] = useState(0);
   const [selectedStructureCurriculumId, setSelectedStructureCurriculumId] =
     useState<string>(() => activeCurriculum?.id ?? '');
+
+  useEffect(() => {
+    if (
+      navIntent?.tab === 'documents' ||
+      navIntent?.tab === 'curriculums' ||
+      navIntent?.tab === 'structure' ||
+      navIntent?.tab === 'subjects' ||
+      navIntent?.tab === 'archived' ||
+      navIntent?.tab === 'audit'
+    ) {
+      setActiveTab(navIntent.tab);
+    }
+  }, [navIntent]);
 
   const [formModalOpen, setFormModalOpen] = useState(false);
   const [editingCurriculumId, setEditingCurriculumId] = useState<string | null>(
@@ -172,6 +217,7 @@ export function CurriculumModule({ currentProfile }: CurriculumModuleProps) {
 
   const handleReset = () => {
     const seed = curriculumService.resetToSeed();
+    documentImportService.resetToSeed();
     const seedActive =
       seed.curriculums.find((c) => !c.archived && c.status === 'AKTIF') ??
       seed.curriculums[0];
@@ -183,7 +229,7 @@ export function CurriculumModule({ currentProfile }: CurriculumModuleProps) {
       variant: 'info',
       title: 'Data kurikulum simulasi dikembalikan',
       description:
-        'Kurikulum, daftar mata pelajaran, struktur fase/tingkat, dan audit kembali ke data awal Sprint 5.',
+        'Kurikulum, pustaka dokumen resmi, daftar mata pelajaran, struktur fase/tingkat, dan audit kembali ke data awal.',
     });
   };
 
@@ -191,6 +237,10 @@ export function CurriculumModule({ currentProfile }: CurriculumModuleProps) {
     {
       id: 'curriculums',
       label: `Daftar Kurikulum (${formatNumberID(activeCurriculums.length)})`,
+    },
+    {
+      id: 'documents',
+      label: `Dokumen Resmi & Ekstraksi CP (${formatNumberID(docState.documents.length)})`,
     },
     {
       id: 'structure',
@@ -213,20 +263,33 @@ export function CurriculumModule({ currentProfile }: CurriculumModuleProps) {
   return (
     <div className="space-y-6">
       <ModuleHeader
-        metaText={`Kurikulum & Perencanaan · ${institutionSummary.name} · Jenjang ${lockedLevel} · Sprint 5 · Persistensi Mock Lokal`}
+        metaText={`Kurikulum & Perencanaan · ${institutionSummary.name} · Jenjang ${lockedLevel} · Sprint 5 & Alur Dokumen Resmi · Persistensi Mock Lokal`}
         title="Kurikulum"
-        description="Pengelolaan induk struktur pembelajaran lembaga: identitas kurikulum, struktur fase/tingkat, mata pelajaran, alokasi JP, arsip historis, dan audit perubahan."
+        description="Induk struktur pembelajaran lembaga: identitas kurikulum, Upload Dokumen Resmi, Pustaka Dokumen, Document Reader, Ekstraksi & Pemetaan CP, struktur fase/tingkat, dan mata pelajaran."
         viewMode={mode}
         onViewModeChange={setMode}
         secondaryAction={
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setResetModalOpen(true)}
-            leftIcon={<RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />}
-          >
-            Reset Simulasi
-          </Button>
+          <div className="flex items-center gap-2 flex-wrap">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setActiveTab('documents');
+                setUploadTrigger((n) => n + 1);
+              }}
+              leftIcon={<FileUp className="w-3.5 h-3.5" aria-hidden="true" />}
+            >
+              Upload Dokumen Resmi
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setResetModalOpen(true)}
+              leftIcon={<RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />}
+            >
+              Reset Simulasi
+            </Button>
+          </div>
         }
         primaryAction={
           <Button
@@ -237,6 +300,11 @@ export function CurriculumModule({ currentProfile }: CurriculumModuleProps) {
             Tambah Kurikulum
           </Button>
         }
+      />
+
+      <CurriculumPipelineBar
+        activeStage="curriculum"
+        onNavigate={onNavigate}
       />
 
       {/* Bar Konteks Instalasi (Jenjang Terkunci dari InstitutionService) */}
@@ -308,6 +376,22 @@ export function CurriculumModule({ currentProfile }: CurriculumModuleProps) {
           onEdit={handleOpenEdit}
           onToggleStatus={(c) => setPendingStatusTarget(c)}
           onArchiveOrRestore={(c) => setPendingArchiveTarget(c)}
+        />
+      )}
+
+      {activeTab === 'documents' && (
+        <CurriculumDocumentsSection
+          docState={docState}
+          curriculums={curriculumState.curriculums}
+          subjects={curriculumState.subjects}
+          phases={phases}
+          lockedLevel={lockedLevel}
+          actor={actor}
+          initialDocumentId={navIntent?.documentId}
+          openUploadTrigger={uploadTrigger}
+          onProceedToCpValidation={(documentId) =>
+            onNavigate('cp', { tab: 'validation', documentId })
+          }
         />
       )}
 

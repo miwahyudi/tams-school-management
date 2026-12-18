@@ -157,7 +157,13 @@ export class TpService {
 
   // ==================== KONTRAK INTEGRASI ATP (SPRINT 8) ====================
 
-  registerAtpUsageProvider(provider: TpAtpUsageProvider): () => void {
+  registerAtpUsageProvider(
+    provider: TpAtpUsageProvider,
+    options?: { replaceDefault?: boolean }
+  ): () => void {
+    if (options?.replaceDefault) {
+      this.atpUsageProviders.delete(defaultFoundationAtpUsageProvider);
+    }
     this.atpUsageProviders.add(provider);
     return () => {
       this.atpUsageProviders.delete(provider);
@@ -651,6 +657,72 @@ export class TpService {
       ok: true,
       state: nextState,
       message: `TP ${updated.code} disetujui dan siap digunakan pada modul ATP.`,
+    };
+  }
+
+  approveMultipleTps(
+    ids: string[],
+    actor: AuditActor
+  ): { ok: boolean; approvedCount: number; message: string } {
+    const idSet = new Set(ids);
+    const nowLabel = formatNowLabel(new Date());
+    const auditEntries: TpAuditEntry[] = [];
+    let approvedCount = 0;
+
+    const nextTps = this.state.tps.map((tp) => {
+      if (
+        !idSet.has(tp.id) ||
+        tp.archived ||
+        tp.status === 'APPROVED' ||
+        tp.formulation.trim().length < 15
+      ) {
+        return tp;
+      }
+      approvedCount += 1;
+      auditEntries.push(
+        buildAuditEntry({
+          actionType: 'SETUJUI_TP',
+          targetId: tp.id,
+          targetCode: tp.code,
+          actor,
+          summary: `Menyetujui TP ${tp.code} secara kolektif sehingga siap menjadi referensi modul ATP.`,
+          changes: [
+            {
+              field: 'status',
+              label: 'Status TP',
+              before: formatTpStatusLabel(tp.status),
+              after: 'Disetujui',
+            },
+          ],
+        })
+      );
+      return {
+        ...tp,
+        status: 'APPROVED' as const,
+        approvedAt: nowLabel,
+        approvedBy: actor.name,
+        updatedAt: nowLabel,
+      };
+    });
+
+    if (approvedCount === 0) {
+      return {
+        ok: false,
+        approvedCount: 0,
+        message: 'Tidak ada draf TP yang memenuhi syarat untuk disetujui.',
+      };
+    }
+
+    this.commit({
+      ...this.state,
+      tps: nextTps,
+      auditLogs: [...auditEntries, ...this.state.auditLogs],
+    });
+
+    return {
+      ok: true,
+      approvedCount,
+      message: `${approvedCount} TP berhasil disetujui dan siap disusun pada modul ATP.`,
     };
   }
 

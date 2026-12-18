@@ -1,11 +1,15 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
+  ArrowRight,
   BookOpenCheck,
-  FileUp,
   Plus,
   RotateCcw,
   Wand2,
 } from 'lucide-react';
+import {
+  CurriculumPipelineBar,
+  type PipelineNavigationOptions,
+} from '../../components/shared/CurriculumPipelineBar';
 import { ModuleHeader } from '../../components/shared/ModuleHeader';
 import { Alert, Badge, Button, Modal } from '../../components/ui';
 import { useCpState } from '../../hooks/useCpState';
@@ -18,15 +22,14 @@ import { useToast } from '../../hooks/useToast';
 import { useTpState } from '../../hooks/useTpState';
 import { curriculumService } from '../../services/curriculum/curriculumService';
 import { getPhasesForInstitutionLevel } from '../../services/curriculum/curriculumValidation';
-import { documentImportService } from '../../services/documentProcessing/documentImportService';
 import { institutionService } from '../../services/institution/institutionService';
 import { knowledgeBaseService } from '../../services/knowledgeBase/knowledgeBaseService';
 import { tpService } from '../../services/tp/tpService';
 import type { MockUserProfile } from '../../types/domain';
+import type { ModuleId } from '../../types/navigation';
 import type { ResolvedTpEntity } from '../../types/tp';
 import { cn } from '../../utils/cn';
 import { formatNumberID } from '../../utils/format';
-import { DocumentImportSection } from './components/DocumentImportSection';
 import { KnowledgeBaseSection } from './components/KnowledgeBaseSection';
 import { TpAuditAndHistorySection } from './components/TpAuditAndHistorySection';
 import { TpDetailModal } from './components/TpDetailModal';
@@ -35,13 +38,24 @@ import { TpGeneratorSection } from './components/TpGeneratorSection';
 import { TpSummaryDashboard } from './components/TpSummaryDashboard';
 import { TpTableSection } from './components/TpTableSection';
 
-type TpWorkspaceTab = 'manage' | 'generator' | 'import' | 'kb' | 'audit';
+type TpWorkspaceTab = 'generator' | 'manage' | 'kb' | 'audit';
 
 export interface TpModuleProps {
   currentProfile: MockUserProfile;
+  onNavigate: (moduleId: ModuleId, options?: PipelineNavigationOptions) => void;
+  navIntent?: {
+    tab?: string;
+    documentId?: string;
+    cpId?: string;
+    nonce: number;
+  } | null;
 }
 
-export function TpModule({ currentProfile }: TpModuleProps) {
+export function TpModule({
+  currentProfile,
+  onNavigate,
+  navIntent,
+}: TpModuleProps) {
   const { addToast } = useToast();
   const { mode, setMode, simulateReload } = useDataViewState('ready');
   useInstitutionState();
@@ -56,7 +70,20 @@ export function TpModule({ currentProfile }: TpModuleProps) {
   const activeCurriculum = curriculumService.getActiveCurriculum();
   const phases = getPhasesForInstitutionLevel(lockedLevel);
 
-  const [activeTab, setActiveTab] = useState<TpWorkspaceTab>('manage');
+  const [activeTab, setActiveTab] = useState<TpWorkspaceTab>(() =>
+    navIntent?.tab === 'generator' ? 'generator' : 'manage'
+  );
+
+  useEffect(() => {
+    if (
+      navIntent?.tab === 'generator' ||
+      navIntent?.tab === 'manage' ||
+      navIntent?.tab === 'kb' ||
+      navIntent?.tab === 'audit'
+    ) {
+      setActiveTab(navIntent.tab);
+    }
+  }, [navIntent]);
   const [formOpen, setFormOpen] = useState(false);
   const [editingTpId, setEditingTpId] = useState<string | null>(null);
   const [detailTpId, setDetailTpId] = useState<string | null>(null);
@@ -99,6 +126,20 @@ export function TpModule({ currentProfile }: TpModuleProps) {
     addToast({
       variant: res.ok ? 'success' : 'warning',
       title: res.ok ? 'TP berhasil disetujui' : 'Persetujuan TP gagal',
+      description: res.message,
+    });
+  };
+
+  const handleApproveManyTps = (tps: ResolvedTpEntity[]) => {
+    const res = tpService.approveMultipleTps(
+      tps.map((t) => t.id),
+      actor
+    );
+    addToast({
+      variant: res.ok ? 'success' : 'warning',
+      title: res.ok
+        ? `${res.approvedCount} TP berhasil disetujui`
+        : 'Persetujuan kolektif gagal',
       description: res.message,
     });
   };
@@ -153,31 +194,26 @@ export function TpModule({ currentProfile }: TpModuleProps) {
 
   const handleResetAll = () => {
     tpService.resetToSeed();
-    documentImportService.resetToSeed();
     knowledgeBaseService.resetToSeed();
     setResetModalOpen(false);
     setDetailTpId(null);
     setEditingTpId(null);
     addToast({
       variant: 'info',
-      title: 'Data Sprint 7 dikembalikan ke awal',
+      title: 'Data Modul TP dikembalikan ke awal',
       description:
-        'Daftar TP, Pustaka Dokumen, Basis Pengetahuan Pedagogis, dan Audit kembali ke data simulasi awal.',
+        'Master TP, Basis Pengetahuan Pedagogis, dan Audit TP kembali ke data simulasi awal.',
     });
   };
 
   const tabs: Array<{ id: TpWorkspaceTab; label: string }> = [
     {
-      id: 'manage',
-      label: `Manajemen TP (${formatNumberID(activeTps.length)})`,
-    },
-    {
       id: 'generator',
-      label: 'Generator TP Otomatis',
+      label: 'Automatic TP Generator',
     },
     {
-      id: 'import',
-      label: `Impor Dokumen & Ekstraksi CP (${formatNumberID(docState.documents.length)})`,
+      id: 'manage',
+      label: `Master TP (${formatNumberID(activeTps.length)})`,
     },
     {
       id: 'kb',
@@ -193,8 +229,8 @@ export function TpModule({ currentProfile }: TpModuleProps) {
     <div className="space-y-6">
       <ModuleHeader
         metaText={`Kurikulum & Pembelajaran · ${institutionSummary.name} · Jenjang ${lockedLevel} · Sprint 7 · Lokal 0-Token AI`}
-        title="Tujuan Pembelajaran (TP), Impor Dokumen & Generator Otomatis"
-        description="Impor dokumen kurikulum resmi (PDF digital, PDF scan OCR, DOCX), ekstraksi & persetujuan CP, generator TP otomatis berbasis aturan pedagogis lokal, manajemen TP, dan kontrak referensi stabil untuk modul ATP."
+        title="Tujuan Pembelajaran (TP)"
+        description="Automatic TP Generator berbasis aturan pedagogis lokal (0-token AI) dari Master CP, pengelolaan Master TP, persetujuan, dan kontrak referensi stabil menuju Modul ATP."
         viewMode={mode}
         onViewModeChange={setMode}
         secondaryAction={
@@ -202,18 +238,18 @@ export function TpModule({ currentProfile }: TpModuleProps) {
             <Button
               variant="outline"
               size="sm"
-              onClick={() => setActiveTab('import')}
-              leftIcon={<FileUp className="w-3.5 h-3.5" aria-hidden="true" />}
+              onClick={() => setActiveTab('generator')}
+              leftIcon={<Wand2 className="w-3.5 h-3.5" aria-hidden="true" />}
             >
-              Impor Dokumen
+              Automatic TP Generator
             </Button>
             <Button
               variant="outline"
               size="sm"
-              onClick={() => setActiveTab('generator')}
-              leftIcon={<Wand2 className="w-3.5 h-3.5" aria-hidden="true" />}
+              onClick={() => onNavigate('atp')}
+              rightIcon={<ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />}
             >
-              Generator TP
+              Lanjut ke Modul ATP
             </Button>
             <Button
               variant="outline"
@@ -236,7 +272,9 @@ export function TpModule({ currentProfile }: TpModuleProps) {
         }
       />
 
-      {/* Bar Integrasi CpService & Kontrak ATP Sprint 8 */}
+      <CurriculumPipelineBar activeStage="tp" onNavigate={onNavigate} />
+
+      {/* Bar Integrasi Master CP & Kontrak ATP */}
       <div className="rounded-lg border border-slate-200 bg-white px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="flex items-start sm:items-center gap-2.5">
           <BookOpenCheck
@@ -245,13 +283,12 @@ export function TpModule({ currentProfile }: TpModuleProps) {
           />
           <div className="text-xs">
             <p className="font-semibold text-slate-900">
-              Terintegrasi dengan CpService (Sprint 6) & Kontrak Referensi ATP
-              (Sprint 8)
+              Terintegrasi dengan Master CP (Modul CP) & Modul ATP
             </p>
             <p className="text-slate-500">
-              Pemrosesan PDF/DOCX/OCR dan Generator TP berjalan 100% secara
-              lokal berbasis TypeScript & Basis Pengetahuan Pedagogis tanpa API
-              AI berbayar.
+              Automatic TP Generator mengambil Master CP aktif secara lokal
+              berbasis Basis Pengetahuan Pedagogis tanpa API AI berbayar, lalu
+              menyediakan Master TP disetujui untuk diurutkan pada Modul ATP.
             </p>
           </div>
         </div>
@@ -273,10 +310,10 @@ export function TpModule({ currentProfile }: TpModuleProps) {
         importedCpTrackingCount={docState.sourceTrackings.length}
       />
 
-      {/* Navigasi Tab 5 Workspace Sprint 7 */}
+      {/* Navigasi Tab Workspace Modul TP */}
       <div
         role="tablist"
-        aria-label="Bagian modul Tujuan Pembelajaran dan Impor Dokumen"
+        aria-label="Bagian modul Tujuan Pembelajaran"
         className="inline-flex items-center gap-1 p-1 rounded-md bg-slate-100 border border-slate-200 max-w-full overflow-x-auto"
       >
         {tabs.map((tab) => (
@@ -310,6 +347,7 @@ export function TpModule({ currentProfile }: TpModuleProps) {
           onOpenDetail={(tp) => setDetailTpId(tp.id)}
           onEdit={handleOpenEdit}
           onApprove={handleApproveTp}
+          onApproveMany={handleApproveManyTps}
           onDuplicate={handleDuplicateTp}
           onArchiveOrRestore={(tp) => setPendingArchiveTarget(tp)}
           onDelete={(tp) => setPendingDeleteTarget(tp)}
@@ -323,18 +361,8 @@ export function TpModule({ currentProfile }: TpModuleProps) {
           subjects={curriculumState.subjects}
           kbState={kbState}
           actor={actor}
+          initialCpId={navIntent?.cpId}
           onSavedToList={() => setActiveTab('manage')}
-        />
-      )}
-
-      {activeTab === 'import' && (
-        <DocumentImportSection
-          docState={docState}
-          curriculums={curriculumState.curriculums}
-          subjects={curriculumState.subjects}
-          phases={phases}
-          lockedLevel={lockedLevel}
-          actor={actor}
         />
       )}
 
@@ -471,26 +499,26 @@ export function TpModule({ currentProfile }: TpModuleProps) {
         )}
       </Modal>
 
-      {/* Modal Reset Simulasi Sprint 7 */}
+      {/* Modal Reset Simulasi Modul TP */}
       <Modal
         open={resetModalOpen}
         onClose={() => setResetModalOpen(false)}
-        title="Reset Data Simulasi Sprint 7?"
-        description="Seluruh data TP, pustaka dokumen impor, basis pengetahuan pedagogis, dan log audit Sprint 7 akan dikembalikan ke data awal."
+        title="Reset Data Simulasi Modul TP?"
+        description="Seluruh data Master TP, basis pengetahuan pedagogis, dan log audit TP akan dikembalikan ke data awal."
         footer={
           <>
             <Button variant="outline" onClick={() => setResetModalOpen(false)}>
               Batal
             </Button>
             <Button variant="danger" onClick={handleResetAll}>
-              Ya, Reset Data Sprint 7
+              Ya, Reset Data TP
             </Button>
           </>
         }
       >
         <p className="text-sm text-slate-700 leading-relaxed">
-          Data Sprint 1–6 (Lembaga, Guru, Peserta Didik, Rombel, Kurikulum, dan
-          CP) tidak diubah oleh aksi reset ini.
+          Data Lembaga, Guru, Peserta Didik, Rombel, Kurikulum, Pustaka Dokumen
+          Resmi, dan Master CP tidak diubah oleh aksi reset ini.
         </p>
       </Modal>
     </div>

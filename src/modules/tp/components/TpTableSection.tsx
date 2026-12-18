@@ -50,6 +50,7 @@ export interface TpTableSectionProps {
   onOpenDetail: (tp: ResolvedTpEntity) => void;
   onEdit: (tp: ResolvedTpEntity) => void;
   onApprove: (tp: ResolvedTpEntity) => void;
+  onApproveMany?: (tps: ResolvedTpEntity[]) => void;
   onDuplicate: (tp: ResolvedTpEntity) => void;
   onArchiveOrRestore: (tp: ResolvedTpEntity) => void;
   onDelete: (tp: ResolvedTpEntity) => void;
@@ -88,6 +89,7 @@ export function TpTableSection({
   onOpenDetail,
   onEdit,
   onApprove,
+  onApproveMany,
   onDuplicate,
   onArchiveOrRestore,
   onDelete,
@@ -511,7 +513,28 @@ export function TpTableSection({
               Kode ({sortBy === 'code' ? sortDir : 'asc'})
             </Button>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            {scope === 'active' &&
+              onApproveMany &&
+              (() => {
+                const approvable = filtered.filter(
+                  (tp) =>
+                    !tp.archived &&
+                    tp.status !== 'APPROVED' &&
+                    tp.formulation.trim().length >= 15
+                );
+                if (approvable.length === 0) return null;
+                return (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    onClick={() => onApproveMany(approvable)}
+                    leftIcon={<CheckCircle2 className="w-3.5 h-3.5" />}
+                  >
+                    Setujui Semua Draf ({formatNumberID(approvable.length)})
+                  </Button>
+                );
+              })()}
             <span>
               Menampilkan <strong>{formatNumberID(filtered.length)}</strong> TP
             </span>

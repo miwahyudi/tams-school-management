@@ -8,7 +8,9 @@ import type {
   OcrProgressUpdate,
 } from '../../types/documentImport';
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+if (typeof pdfWorkerUrl === 'string' && pdfWorkerUrl.length > 0) {
+  pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+}
 
 export const MAX_DOCUMENT_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
 
@@ -364,9 +366,16 @@ export async function readDocxBuffer(
   buffer: ArrayBuffer
 ): Promise<DocumentReadResult> {
   try {
+    const buildMammothInput = () =>
+      typeof window === 'undefined'
+        ? ({ buffer: buffer.slice(0) } as unknown as {
+            arrayBuffer: ArrayBuffer;
+          })
+        : { arrayBuffer: buffer.slice(0) };
+
     const [rawResult, htmlResult] = await Promise.all([
-      mammoth.extractRawText({ arrayBuffer: buffer.slice(0) }),
-      mammoth.convertToHtml({ arrayBuffer: buffer.slice(0) }),
+      mammoth.extractRawText(buildMammothInput()),
+      mammoth.convertToHtml(buildMammothInput()),
     ]);
 
     const rawText = (rawResult.value ?? '').trim();

@@ -52,7 +52,7 @@ export const OPERATIONAL_NAV_ITEMS: NavItem[] = [
     label: 'Kurikulum',
     group: 'kurikulum',
     groupLabel: 'Kurikulum & Pembelajaran',
-    description: 'Registri versi kurikulum resmi, dasar regulasi, dan status adopsi per tahun ajaran.',
+    description: 'Induk struktur kurikulum, Upload Dokumen Resmi, Pustaka Dokumen, Document Reader, dan Ekstraksi & Pemetaan CP.',
     iconName: 'BookOpen',
   },
   {
@@ -62,7 +62,7 @@ export const OPERATIONAL_NAV_ITEMS: NavItem[] = [
     shortLabel: 'Capaian Pembelajaran',
     group: 'kurikulum',
     groupLabel: 'Kurikulum & Pembelajaran',
-    description: 'Daftar Capaian Pembelajaran per fase, mata pelajaran, dan elemen kurikulum.',
+    description: 'Validasi & Persetujuan kandidat CP hasil ekstraksi dokumen serta pengelolaan Master CP multi-versi.',
     iconName: 'Target',
   },
   {
@@ -72,7 +72,7 @@ export const OPERATIONAL_NAV_ITEMS: NavItem[] = [
     shortLabel: 'Tujuan Pembelajaran',
     group: 'kurikulum',
     groupLabel: 'Kurikulum & Pembelajaran',
-    description: 'Penyusunan TP deterministik tanpa AI runtime, sumber manual/template, dan status persetujuan.',
+    description: 'Automatic TP Generator lokal (0-token AI) dari Master CP dan pengelolaan Master TP siap ATP.',
     iconName: 'ListChecks',
   },
   {
@@ -82,7 +82,7 @@ export const OPERATIONAL_NAV_ITEMS: NavItem[] = [
     shortLabel: 'Alur Tujuan (ATP)',
     group: 'kurikulum',
     groupLabel: 'Kurikulum & Pembelajaran',
-    description: 'Pengurutan alur TP per semester, estimasi jam pelajaran, dan pemetaan fase.',
+    description: 'Pengurutan alur Master TP per semester, estimasi jam pelajaran (JP), dan pemetaan fase.',
     iconName: 'GitBranch',
   },
   {

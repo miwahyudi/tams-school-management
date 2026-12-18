@@ -1,10 +1,21 @@
-import { useState } from 'react';
-import { BookOpenCheck, Plus, RotateCcw } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  ArrowRight,
+  BookOpenCheck,
+  Plus,
+  RotateCcw,
+  ShieldCheck,
+} from 'lucide-react';
+import {
+  CurriculumPipelineBar,
+  type PipelineNavigationOptions,
+} from '../../components/shared/CurriculumPipelineBar';
 import { ModuleHeader } from '../../components/shared/ModuleHeader';
 import { Alert, Badge, Button, Modal } from '../../components/ui';
 import { useCpState } from '../../hooks/useCpState';
 import { useCurriculumState } from '../../hooks/useCurriculumState';
 import { useDataViewState } from '../../hooks/useDataViewState';
+import { useDocumentImportState } from '../../hooks/useDocumentImportState';
 import { useInstitutionState } from '../../hooks/useInstitutionState';
 import { useToast } from '../../hooks/useToast';
 import { cpService } from '../../services/cp/cpService';
@@ -13,6 +24,7 @@ import { getPhasesForInstitutionLevel } from '../../services/curriculum/curricul
 import { institutionService } from '../../services/institution/institutionService';
 import type { ResolvedCpEntity } from '../../types/cp';
 import type { MockUserProfile } from '../../types/domain';
+import type { ModuleId } from '../../types/navigation';
 import { cn } from '../../utils/cn';
 import { formatNumberID } from '../../utils/format';
 import { CpAuditLog } from './components/CpAuditLog';
@@ -20,27 +32,54 @@ import { CpDetailModal } from './components/CpDetailModal';
 import { CpFormModal, type CpFormMode } from './components/CpFormModal';
 import { CpSummaryDashboard } from './components/CpSummaryDashboard';
 import { CpTableSection } from './components/CpTableSection';
+import { CpValidationApprovalSection } from './components/CpValidationApprovalSection';
 import { CpVersionHistorySection } from './components/CpVersionHistorySection';
 
-type CpTab = 'active' | 'versions' | 'archived' | 'audit';
+type CpTab = 'validation' | 'active' | 'versions' | 'archived' | 'audit';
 
 export interface CpModuleProps {
   currentProfile: MockUserProfile;
+  onNavigate: (moduleId: ModuleId, options?: PipelineNavigationOptions) => void;
+  navIntent?: {
+    tab?: string;
+    documentId?: string;
+    cpId?: string;
+    nonce: number;
+  } | null;
 }
 
-export function CpModule({ currentProfile }: CpModuleProps) {
+export function CpModule({
+  currentProfile,
+  onNavigate,
+  navIntent,
+}: CpModuleProps) {
   const { addToast } = useToast();
   const { mode, setMode, simulateReload } = useDataViewState('ready');
   useInstitutionState();
   const curriculumState = useCurriculumState();
   const cpState = useCpState();
+  const docState = useDocumentImportState();
 
   const institutionSummary = institutionService.getShellSummary();
   const lockedLevel = curriculumService.getLockedEducationLevel();
   const activeCurriculum = curriculumService.getActiveCurriculum();
   const phases = getPhasesForInstitutionLevel(lockedLevel);
 
-  const [activeTab, setActiveTab] = useState<CpTab>('active');
+  const [activeTab, setActiveTab] = useState<CpTab>(() =>
+    navIntent?.tab === 'validation' ? 'validation' : 'active'
+  );
+
+  useEffect(() => {
+    if (
+      navIntent?.tab === 'validation' ||
+      navIntent?.tab === 'active' ||
+      navIntent?.tab === 'versions' ||
+      navIntent?.tab === 'archived' ||
+      navIntent?.tab === 'audit'
+    ) {
+      setActiveTab(navIntent.tab);
+    }
+  }, [navIntent]);
   const [formOpen, setFormOpen] = useState(false);
   const [formMode, setFormMode] = useState<CpFormMode>('create');
   const [editingCpId, setEditingCpId] = useState<string | null>(null);
@@ -166,10 +205,22 @@ export function CpModule({ currentProfile }: CpModuleProps) {
       cp.curriculumStatus !== 'AKTIF'
   ).length;
 
+  const pendingValidationCount = docState.candidates.filter(
+    (c) =>
+      c.extractionStatus === 'NEEDS_MAPPING' ||
+      c.extractionStatus === 'PENDING_REVIEW' ||
+      c.extractionStatus === 'VALIDATED' ||
+      c.extractionStatus === 'APPROVED'
+  ).length;
+
   const tabs: Array<{ id: CpTab; label: string }> = [
     {
+      id: 'validation',
+      label: `Validasi & Persetujuan (${formatNumberID(pendingValidationCount)})`,
+    },
+    {
       id: 'active',
-      label: `Daftar CP (${formatNumberID(nonArchivedCps.length)})`,
+      label: `Master CP (${formatNumberID(nonArchivedCps.length)})`,
     },
     {
       id: 'versions',
@@ -190,18 +241,36 @@ export function CpModule({ currentProfile }: CpModuleProps) {
       <ModuleHeader
         metaText={`Kurikulum & Pembelajaran · ${institutionSummary.name} · Jenjang ${lockedLevel} · Sprint 6 · Persistensi Mock Lokal`}
         title="Capaian Pembelajaran (CP)"
-        description="Pengelolaan Capaian Pembelajaran berbasis ID relasi Kurikulum & Mata Pelajaran, manajemen multi-versi, penelusuran CP historis, perlindungan referensi TP, dan audit perubahan."
+        description="Validasi & Persetujuan kandidat CP hasil ekstraksi dokumen resmi menuju Master CP berbasis relasi Kurikulum & Mata Pelajaran, manajemen multi-versi, perlindungan referensi TP, dan audit perubahan."
         viewMode={mode}
         onViewModeChange={setMode}
         secondaryAction={
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setResetModalOpen(true)}
-            leftIcon={<RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />}
-          >
-            Reset Simulasi
-          </Button>
+          <div className="flex items-center gap-2 flex-wrap">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setActiveTab('validation')}
+              leftIcon={<ShieldCheck className="w-3.5 h-3.5" aria-hidden="true" />}
+            >
+              Validasi & Persetujuan ({formatNumberID(pendingValidationCount)})
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => onNavigate('tp', { tab: 'generator' })}
+              rightIcon={<ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />}
+            >
+              Lanjut ke Modul TP
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setResetModalOpen(true)}
+              leftIcon={<RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />}
+            >
+              Reset Simulasi
+            </Button>
+          </div>
         }
         primaryAction={
           <Button
@@ -209,10 +278,12 @@ export function CpModule({ currentProfile }: CpModuleProps) {
             onClick={handleOpenCreate}
             leftIcon={<Plus className="w-4 h-4" aria-hidden="true" />}
           >
-            Tambah CP
+            Tambah Master CP
           </Button>
         }
       />
+
+      <CurriculumPipelineBar activeStage="cp" onNavigate={onNavigate} />
 
       {/* Bar Integrasi CurriculumService & Kontrak Referensi TP */}
       <div className="rounded-lg border border-slate-200 bg-white px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -223,12 +294,13 @@ export function CpModule({ currentProfile }: CpModuleProps) {
           />
           <div className="text-xs">
             <p className="font-semibold text-slate-900">
-              Terintegrasi dengan CurriculumService (Relasi ID Stabil)
+              Terintegrasi dengan Modul Kurikulum & Modul TP (Automatic TP
+              Generator)
             </p>
             <p className="text-slate-500">
-              Kurikulum, mata pelajaran, dan kesesuaian fase mengacu langsung ke
-              Modul Kurikulum serta menyediakan kontrak referensi stabil untuk
-              Tujuan Pembelajaran (Sprint 7).
+              Kandidat CP dari ekstraksi dokumen resmi divalidasi dan disetujui
+              di sini untuk masuk ke Master CP, lalu digunakan langsung oleh
+              Modul TP sebagai sumber penyusunan Tujuan Pembelajaran.
             </p>
           </div>
         </div>
@@ -270,6 +342,25 @@ export function CpModule({ currentProfile }: CpModuleProps) {
           </button>
         ))}
       </div>
+
+      {activeTab === 'validation' && (
+        <CpValidationApprovalSection
+          docState={docState}
+          curriculums={curriculumState.curriculums}
+          subjects={curriculumState.subjects}
+          phases={phases}
+          lockedLevel={lockedLevel}
+          actor={actor}
+          initialDocumentId={navIntent?.documentId}
+          onOpenMasterCp={() => setActiveTab('active')}
+          onBackToCurriculumDocs={(documentId) =>
+            onNavigate('curriculum', { tab: 'documents', documentId })
+          }
+          onProceedToTpGenerator={(cpId) =>
+            onNavigate('tp', { tab: 'generator', cpId })
+          }
+        />
+      )}
 
       {activeTab === 'active' && (
         <CpTableSection

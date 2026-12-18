@@ -9,6 +9,9 @@ import { ModuleRouter } from './pages/ModuleRouter';
 import { institutionService } from './services/institution/institutionService';
 import type { MockUserProfile } from './types/domain';
 
+import type { PipelineNavigationOptions } from './components/shared/CurriculumPipelineBar';
+import type { ModuleId } from './types/navigation';
+
 function TamsWorkspace() {
   const { activeModule, breadcrumbs, navigate } = useNavigation();
   const { addToast } = useToast();
@@ -16,8 +19,33 @@ function TamsWorkspace() {
   const [currentProfile, setCurrentProfile] = useState<MockUserProfile>(
     MOCK_PROFILES[0]
   );
+  const [navIntent, setNavIntent] = useState<{
+    moduleId: ModuleId;
+    tab?: string;
+    documentId?: string;
+    cpId?: string;
+    nonce: number;
+  } | null>(null);
 
   const institution = institutionService.getShellSummary();
+
+  const handleNavigate = (
+    moduleId: ModuleId,
+    options?: PipelineNavigationOptions
+  ) => {
+    if (options && (options.tab || options.documentId || options.cpId)) {
+      setNavIntent({
+        moduleId,
+        tab: options.tab,
+        documentId: options.documentId,
+        cpId: options.cpId,
+        nonce: Date.now(),
+      });
+    } else {
+      setNavIntent(null);
+    }
+    navigate(moduleId);
+  };
 
   const handleSelectProfile = (nextProfile: MockUserProfile) => {
     setCurrentProfile(nextProfile);
@@ -32,7 +60,7 @@ function TamsWorkspace() {
     <AppShell
       activeModule={activeModule}
       breadcrumbs={breadcrumbs}
-      onNavigate={navigate}
+      onNavigate={handleNavigate}
       institution={institution}
       currentProfile={currentProfile}
       onSelectProfile={handleSelectProfile}
@@ -40,7 +68,8 @@ function TamsWorkspace() {
       <ModuleRouter
         activeModule={activeModule}
         currentProfile={currentProfile}
-        onNavigate={navigate}
+        onNavigate={handleNavigate}
+        navIntent={navIntent}
       />
     </AppShell>
   );

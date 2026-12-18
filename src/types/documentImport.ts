@@ -13,8 +13,12 @@ export type DocumentProcessingStatus =
 
 export type CurriculumDocumentType =
   | 'KEPUTUSAN_CP'
+  | 'KEPUTUSAN_KURIKULUM'
   | 'STRUKTUR_KURIKULUM'
   | 'PANDUAN_PEMBELAJARAN'
+  | 'PANDUAN_ASESMEN'
+  | 'STANDAR_ISI'
+  | 'STANDAR_KOMPETENSI'
   | 'SILABUS_INSTANSI'
   | 'LAINNYA';
 
@@ -23,6 +27,95 @@ export type ExtractionMethod =
   | 'PDF_OCR_TESSERACT'
   | 'DOCX_MAMMOTH'
   | 'MANUAL_CORRECTION';
+
+export type CpContentAvailabilityStatus =
+  | 'CP_CONTENT_AVAILABLE'
+  | 'NO_CP_CONTENT_FOR_INSTALLATION_LEVEL';
+
+export type MetadataFieldStatus =
+  | 'TERDETEKSI'
+  | 'PERLU_KONFIRMASI'
+  | 'BELUM_DITEMUKAN'
+  | 'HASIL_PENCOCOKAN';
+
+export type MetadataReviewStatus =
+  | 'OTOMATIS_LENGKAP'
+  | 'PERLU_TINJAUAN'
+  | 'DIKOREKSI_PENGGUNA'
+  | 'BELUM_DITINJAU';
+
+export interface MetadataDetectionSourceItem {
+  fieldKey:
+    | 'documentName'
+    | 'regulationNumber'
+    | 'regulationYear'
+    | 'documentType'
+    | 'curriculumVersion'
+    | 'targetCurriculumId'
+    | 'educationLevels'
+    | 'cpContentAvailability';
+  fieldLabel: string;
+  detectedValue: string;
+  status: MetadataFieldStatus;
+  sourceLabel: string;
+  sourcePages: number[];
+  evidenceSnippet?: string;
+  note?: string;
+}
+
+export interface CurriculumMatchCandidate {
+  curriculumId: string;
+  code: string;
+  name: string;
+  educationLevel: InstitutionLevel;
+  effectiveYear: string;
+  status: string;
+  score: number;
+  reasons: string[];
+}
+
+export interface DocumentMetadataDetectionResult {
+  documentTitle: string;
+  originalFilename: string;
+  regulationNumber: string;
+  regulationNumberCandidates: Array<{ value: string; pages: number[] }>;
+  regulationYear: string;
+  regulationYearCandidates: Array<{
+    value: string;
+    origin: 'NOMOR_REGULASI' | 'TANGGAL_PENETAPAN' | 'TEKS_DOKUMEN';
+    pages: number[];
+  }>;
+  documentType: CurriculumDocumentType | '';
+  curriculumVersion: string;
+  declaredEducationLevels: InstitutionLevel[];
+  detectedCpEducationLevels: InstitutionLevel[];
+  levelPageRanges: Partial<Record<InstitutionLevel, number[]>>;
+  declaredLevelPageRanges?: Partial<Record<InstitutionLevel, number[]>>;
+  installationEducationLevel: InstitutionLevel;
+  cpContentAvailabilityStatus: CpContentAvailabilityStatus;
+  cpContentAvailabilityNote: string;
+  matchedCurriculumId: string;
+  curriculumCandidates: CurriculumMatchCandidate[];
+  curriculumMatchNote?: string;
+  sourcePages: number[];
+  extractionMethod: ExtractionMethod;
+  detectionConfidence: number;
+  metadataReviewStatus: MetadataReviewStatus;
+  fieldStatuses: Record<
+    | 'documentName'
+    | 'regulationNumber'
+    | 'regulationYear'
+    | 'documentType'
+    | 'curriculumVersion'
+    | 'targetCurriculumId'
+    | 'educationLevels',
+    MetadataFieldStatus
+  >;
+  sources: MetadataDetectionSourceItem[];
+  conflicts: string[];
+  lowOcrConfidencePages: number[];
+  summaryDescription: string;
+}
 
 export type ExtractedCpStatus =
   | 'PENDING_REVIEW'
@@ -38,7 +131,7 @@ export interface DocumentUploadMetadataInput {
   regulationNumber: string;
   regulationYear: string;
   educationLevelsDeclared: InstitutionLevel[];
-  documentType: CurriculumDocumentType;
+  documentType: CurriculumDocumentType | '';
   curriculumVersion: string;
   targetCurriculumId: string;
   description: string;
@@ -118,18 +211,27 @@ export interface DocumentImportHistoryItem {
 export interface CurriculumDocumentRecord {
   id: string;
   fileName: string;
+  originalFilename?: string;
   fileSizeBytes: number;
   fileFormat: DocumentFormat;
   documentName: string;
+  documentTitle?: string;
   regulationNumber: string;
   regulationYear: string;
   educationLevelsDeclared: InstitutionLevel[];
+  declaredEducationLevels?: InstitutionLevel[];
   detectedLevels: InstitutionLevel[];
+  detectedCpEducationLevels?: InstitutionLevel[];
+  installationEducationLevel?: InstitutionLevel;
+  cpContentAvailabilityStatus?: CpContentAvailabilityStatus;
+  cpContentAvailabilityNote?: string;
+  isRegulationReferenceOnly?: boolean;
   processedLevel: InstitutionLevel;
   skippedOtherLevelCount: number;
   documentType: CurriculumDocumentType;
   curriculumVersion: string;
   targetCurriculumId: string;
+  matchedCurriculumId?: string;
   description: string;
   status: DocumentProcessingStatus;
   uploadedAt: string;
@@ -144,6 +246,12 @@ export interface CurriculumDocumentRecord {
   extractedCpCount: number;
   extractedTpCount: number;
   tpHints: ExtractedTpHint[];
+  sourcePages?: number[];
+  metadataExtractionMethod?: ExtractionMethod;
+  detectionConfidence?: number | null;
+  metadataReviewStatus?: MetadataReviewStatus;
+  metadataSources?: MetadataDetectionSourceItem[];
+  metadataConflicts?: string[];
   errorMessage: string | null;
 }
 
@@ -162,5 +270,8 @@ export interface OcrProgressUpdate {
 }
 
 export type DocumentUploadValidationErrors = Partial<
-  Record<keyof DocumentUploadMetadataInput | 'file', string>
+  Record<
+    keyof DocumentUploadMetadataInput | 'file' | 'duplicateConfirmation',
+    string
+  >
 >;

@@ -2,13 +2,18 @@ import type {
   CpSourceTrackingRecord,
   CurriculumDocumentRecord,
   CurriculumDocumentType,
+  DocumentFormat,
   DocumentImportHistoryItem,
   DocumentImportState,
+  DocumentMetadataDetectionResult,
   DocumentProcessingStatus,
   DocumentUploadMetadataInput,
   DocumentUploadValidationErrors,
   ExtractedCpCandidate,
   ExtractedCpStatus,
+  ExtractedPageContent,
+  ExtractionMethod,
+  MetadataReviewStatus,
   OcrProgressUpdate,
 } from '../../types/documentImport';
 import { cpService } from '../cp/cpService';
@@ -20,6 +25,7 @@ import {
   LocalStorageDocumentImportRepository,
   type DocumentImportRepository,
 } from './documentImportRepository';
+import { detectDocumentMetadata } from './documentMetadataDetector';
 import {
   readDocumentFile,
   runLocalOcrOnPdfBuffer,
@@ -29,10 +35,14 @@ import { analyzeDocumentStructure } from './documentStructureAnalyzer';
 
 export const DOCUMENT_TYPE_LABELS: Record<CurriculumDocumentType, string> = {
   KEPUTUSAN_CP: 'Keputusan Capaian Pembelajaran',
+  KEPUTUSAN_KURIKULUM: 'Keputusan Kurikulum',
   STRUKTUR_KURIKULUM: 'Struktur Kurikulum',
-  PANDUAN_PEMBELAJARAN: 'Panduan Pembelajaran & Asesmen',
+  PANDUAN_PEMBELAJARAN: 'Panduan Pembelajaran',
+  PANDUAN_ASESMEN: 'Panduan Asesmen',
+  STANDAR_ISI: 'Standar Isi',
+  STANDAR_KOMPETENSI: 'Standar Kompetensi',
   SILABUS_INSTANSI: 'Silabus / Dokumen Instansi',
-  LAINNYA: 'Dokumen Kurikulum Lainnya',
+  LAINNYA: 'Dokumen Regulasi Lainnya',
 };
 
 export const DOCUMENT_STATUS_LABELS: Record<DocumentProcessingStatus, string> =
@@ -72,12 +82,21 @@ function formatNowLabel(now: Date): string {
 
 export function validateUploadMetadata(
   meta: DocumentUploadMetadataInput,
-  file: File | null
+  file: File | null,
+  options?: {
+    hasDuplicate?: boolean;
+    duplicateConfirmed?: boolean;
+    allowEmptyTargetCurriculum?: boolean;
+  }
 ): DocumentUploadValidationErrors {
   const errors: DocumentUploadValidationErrors = {};
   const fileCheck = validateUploadedFile(file);
   if (!fileCheck.ok) {
     errors.file = fileCheck.error;
+  }
+  if (options?.hasDuplicate && !options?.duplicateConfirmed) {
+    errors.duplicateConfirmation =
+      'File atau nomor regulasi yang sama sudah terdaftar di Pustaka Dokumen. Centang konfirmasi unggah ulang terlebih dahulu.';
   }
   if (!meta.documentName.trim()) {
     errors.documentName = 'Nama dokumen wajib diisi.';
@@ -87,13 +106,17 @@ export function validateUploadMetadata(
   if (!meta.regulationYear.trim()) {
     errors.regulationYear = 'Tahun regulasi wajib diisi.';
   } else if (!/^\d{4}$/.test(meta.regulationYear.trim())) {
-    errors.regulationYear = 'Tahun regulasi harus berupa 4 digit angka (misal: 2024).';
+    errors.regulationYear = 'Tahun regulasi harus berupa 4 digit angka (misal: 2025).';
   }
-  if (!meta.targetCurriculumId.trim()) {
+  if (!meta.documentType) {
+    errors.documentType = 'Jenis dokumen wajib dipilih.';
+  }
+  if (!options?.allowEmptyTargetCurriculum && !meta.targetCurriculumId.trim()) {
     errors.targetCurriculumId = 'Kurikulum target wajib dipilih.';
   }
   if (!meta.curriculumVersion.trim()) {
-    errors.curriculumVersion = 'Versi kurikulum wajib diisi (misal: v1.0 atau v2.0).';
+    errors.curriculumVersion =
+      'Versi kurikulum/CP belum teridentifikasi — isi atau pilih versi terlebih dahulu.';
   }
   if (meta.educationLevelsDeclared.length === 0) {
     errors.educationLevelsDeclared = 'Pilih minimal satu jenjang pendidikan dalam dokumen.';
@@ -159,12 +182,24 @@ export class DocumentImportService {
       );
     }
 
-    // 2. Validitas sumber dokumen
+    // 2. Validitas sumber dokumen & ketersediaan konten CP jenjang instalasi
     const sourceDoc = this.state.documents.find(
       (d) => d.id === candidate.sourceDocumentId
     );
     if (!sourceDoc) {
       issues.push('Referensi dokumen sumber tidak ditemukan.');
+    } else {
+      const hasNoInstallationCpContent =
+        sourceDoc.cpContentAvailabilityStatus ===
+          'NO_CP_CONTENT_FOR_INSTALLATION_LEVEL' ||
+        (Array.isArray(sourceDoc.detectedCpEducationLevels) &&
+          sourceDoc.detectedCpEducationLevels.length > 0 &&
+          !sourceDoc.detectedCpEducationLevels.includes(lockedLevel));
+      if (hasNoInstallationCpContent) {
+        issues.push(
+          `NO_CP_CONTENT_FOR_INSTALLATION_LEVEL: Dokumen sumber hanya tersimpan sebagai referensi regulasi karena tidak memuat konten CP aktual untuk jenjang instalasi (${lockedLevel}).`
+        );
+      }
     }
 
     // 3. Konsistensi kurikulum & versi
@@ -337,13 +372,163 @@ export class DocumentImportService {
     };
   }
 
+  findDuplicateDocument(
+    file: File | null,
+    regulationNumber?: string
+  ): CurriculumDocumentRecord | null {
+    if (!file) return null;
+    const normFile = file.name.trim().toLowerCase();
+    const normReg = (regulationNumber ?? '').trim().toUpperCase();
+    return (
+      this.state.documents.find((d) => {
+        if (d.archived) return false;
+        const sameFile =
+          d.fileName.trim().toLowerCase() === normFile &&
+          d.fileSizeBytes === file.size;
+        const sameRegAndName =
+          Boolean(normReg) &&
+          d.regulationNumber.trim().toUpperCase() === normReg &&
+          d.fileName.trim().toLowerCase() === normFile;
+        return sameFile || sameRegAndName;
+      }) ?? null
+    );
+  }
+
+  /**
+   * Segera baca dokumen lokal & deteksi metadata otomatis saat file dipilih (0 token AI).
+   * Menggunakan DocumentReader yang sudah tersedia tanpa membuat mesin pembaca baru.
+   */
+  async inspectFileAndDetectMetadata(
+    file: File,
+    onOcrProgress?: (update: OcrProgressUpdate) => void
+  ): Promise<{
+    ok: boolean;
+    buffer?: ArrayBuffer;
+    fileFormat?: DocumentFormat;
+    pageCount: number;
+    hasTextLayer: boolean;
+    ocrRequired: boolean;
+    ocrLowConfidencePages: number[];
+    pages: ExtractedPageContent[];
+    detection?: DocumentMetadataDetectionResult;
+    errorMessage?: string;
+  }> {
+    const fileCheck = validateUploadedFile(file);
+    if (!fileCheck.ok) {
+      return {
+        ok: false,
+        pageCount: 0,
+        hasTextLayer: false,
+        ocrRequired: false,
+        ocrLowConfidencePages: [],
+        pages: [],
+        errorMessage: fileCheck.error,
+      };
+    }
+
+    try {
+      const buffer = await file.arrayBuffer();
+      const readResult = await readDocumentFile(file, buffer);
+      if (!readResult.ok) {
+        return {
+          ok: false,
+          buffer,
+          fileFormat: readResult.fileFormat,
+          pageCount: 0,
+          hasTextLayer: false,
+          ocrRequired: false,
+          ocrLowConfidencePages: [],
+          pages: [],
+          errorMessage: readResult.errorMessage ?? 'Dokumen gagal dibaca.',
+        };
+      }
+
+      let finalPages = readResult.pages;
+      let ocrLowConfidencePages: number[] = [];
+      let extractionMethod: ExtractionMethod =
+        readResult.fileFormat === 'DOCX' ? 'DOCX_MAMMOTH' : 'PDF_TEXT_LAYER';
+
+      // Jalankan OCR lokal hanya jika PDF tidak memiliki text layer (scan)
+      if (readResult.ocrRequired) {
+        const ocrRes = await runLocalOcrOnPdfBuffer(buffer, onOcrProgress);
+        if (ocrRes.ok && ocrRes.pages.length > 0) {
+          finalPages = ocrRes.pages;
+          ocrLowConfidencePages = ocrRes.lowConfidencePages;
+          extractionMethod = 'PDF_OCR_TESSERACT';
+        } else {
+          return {
+            ok: false,
+            buffer,
+            fileFormat: 'PDF_SCAN',
+            pageCount: readResult.pageCount,
+            hasTextLayer: false,
+            ocrRequired: true,
+            ocrLowConfidencePages: [],
+            pages: readResult.pages,
+            errorMessage:
+              ocrRes.errorMessage ??
+              'PDF scan terdeteksi namun OCR lokal gagal dijalankan.',
+          };
+        }
+      }
+
+      const curState = curriculumService.getState();
+      const installationLevel = curriculumService.getLockedEducationLevel();
+      const detection = detectDocumentMetadata({
+        originalFilename: file.name,
+        pages: finalPages,
+        extractionMethod,
+        curriculums: curState.curriculums,
+        subjects: curState.subjects,
+        structures: curState.structures,
+        installationLevel,
+      });
+
+      return {
+        ok: true,
+        buffer,
+        fileFormat: readResult.fileFormat,
+        pageCount: readResult.pageCount,
+        hasTextLayer: readResult.hasTextLayer,
+        ocrRequired: readResult.ocrRequired,
+        ocrLowConfidencePages,
+        pages: finalPages,
+        detection,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        pageCount: 0,
+        hasTextLayer: false,
+        ocrRequired: false,
+        ocrLowConfidencePages: [],
+        pages: [],
+        errorMessage:
+          err instanceof Error
+            ? err.message
+            : 'Terjadi kesalahan saat membaca file secara lokal.',
+      };
+    }
+  }
+
   /**
    * Unggah dan proses file PDF digital / PDF scan / DOCX secara lokal.
    */
   async uploadAndProcessDocument(
     file: File,
     meta: DocumentUploadMetadataInput,
-    actor: AuditActor
+    actor: AuditActor,
+    precomputed?: {
+      buffer?: ArrayBuffer;
+      fileFormat?: DocumentFormat;
+      pageCount: number;
+      hasTextLayer: boolean;
+      ocrRequired: boolean;
+      ocrLowConfidencePages: number[];
+      pages: ExtractedPageContent[];
+      detection?: DocumentMetadataDetectionResult;
+      metadataReviewStatus?: MetadataReviewStatus;
+    }
   ): Promise<{
     ok: boolean;
     document?: CurriculumDocumentRecord;
@@ -352,38 +537,65 @@ export class DocumentImportService {
     const lockedLevel = curriculumService.getLockedEducationLevel();
     const docId = `doc-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`;
     const nowLabel = formatNowLabel(new Date());
+    const effectiveDocType: CurriculumDocumentType =
+      meta.documentType || 'LAINNYA';
 
     const initialDoc: CurriculumDocumentRecord = {
       id: docId,
       fileName: file.name,
+      originalFilename: file.name,
       fileSizeBytes: file.size,
-      fileFormat: file.name.toLowerCase().endsWith('.docx')
-        ? 'DOCX'
-        : 'PDF_DIGITAL',
+      fileFormat:
+        precomputed?.fileFormat ??
+        (file.name.toLowerCase().endsWith('.docx') ? 'DOCX' : 'PDF_DIGITAL'),
       documentName: meta.documentName.trim(),
+      documentTitle: meta.documentName.trim(),
       regulationNumber: meta.regulationNumber.trim(),
       regulationYear: meta.regulationYear.trim(),
       educationLevelsDeclared: meta.educationLevelsDeclared,
+      declaredEducationLevels:
+        precomputed?.detection?.declaredEducationLevels ??
+        meta.educationLevelsDeclared,
       detectedLevels: [],
+      detectedCpEducationLevels:
+        precomputed?.detection?.detectedCpEducationLevels ?? [],
+      installationEducationLevel: lockedLevel,
+      cpContentAvailabilityStatus:
+        precomputed?.detection?.cpContentAvailabilityStatus,
+      cpContentAvailabilityNote:
+        precomputed?.detection?.cpContentAvailabilityNote,
+      isRegulationReferenceOnly:
+        precomputed?.detection?.cpContentAvailabilityStatus ===
+        'NO_CP_CONTENT_FOR_INSTALLATION_LEVEL',
       processedLevel: lockedLevel,
       skippedOtherLevelCount: 0,
-      documentType: meta.documentType,
+      documentType: effectiveDocType,
       curriculumVersion: meta.curriculumVersion.trim(),
       targetCurriculumId: meta.targetCurriculumId,
+      matchedCurriculumId: precomputed?.detection?.matchedCurriculumId ?? '',
       description: meta.description.trim(),
       status: 'PROCESSING',
       uploadedAt: nowLabel,
       uploadedBy: actor.name,
       archived: false,
       archivedAt: null,
-      pageCount: 0,
-      hasTextLayer: false,
-      ocrRequired: false,
-      ocrLowConfidencePages: [],
-      pages: [],
+      pageCount: precomputed?.pageCount ?? 0,
+      hasTextLayer: precomputed?.hasTextLayer ?? false,
+      ocrRequired: precomputed?.ocrRequired ?? false,
+      ocrLowConfidencePages: precomputed?.ocrLowConfidencePages ?? [],
+      pages: precomputed?.pages ?? [],
       extractedCpCount: 0,
       extractedTpCount: 0,
       tpHints: [],
+      sourcePages: precomputed?.detection?.sourcePages ?? [],
+      metadataExtractionMethod: precomputed?.detection?.extractionMethod,
+      detectionConfidence: precomputed?.detection?.detectionConfidence ?? null,
+      metadataReviewStatus:
+        precomputed?.metadataReviewStatus ??
+        precomputed?.detection?.metadataReviewStatus ??
+        'BELUM_DITINJAU',
+      metadataSources: precomputed?.detection?.sources ?? [],
+      metadataConflicts: precomputed?.detection?.conflicts ?? [],
       errorMessage: null,
     };
 
@@ -393,10 +605,32 @@ export class DocumentImportService {
     });
 
     try {
-      const buffer = await file.arrayBuffer();
+      const buffer = precomputed?.buffer ?? (await file.arrayBuffer());
       documentBinaryStore.put(docId, buffer);
 
-      const readResult = await readDocumentFile(file, buffer);
+      let readResult: {
+        ok: boolean;
+        fileFormat: DocumentFormat;
+        pageCount: number;
+        hasTextLayer: boolean;
+        ocrRequired: boolean;
+        pages: ExtractedPageContent[];
+        errorMessage?: string;
+      };
+
+      if (precomputed && precomputed.pages.length > 0 && precomputed.fileFormat) {
+        readResult = {
+          ok: true,
+          fileFormat: precomputed.fileFormat,
+          pageCount: precomputed.pageCount,
+          hasTextLayer: precomputed.hasTextLayer,
+          ocrRequired: precomputed.ocrRequired,
+          pages: precomputed.pages,
+        };
+      } else {
+        readResult = await readDocumentFile(file, buffer);
+      }
+
       if (!readResult.ok) {
         const failedDoc: CurriculumDocumentRecord = {
           ...initialDoc,
@@ -418,8 +652,10 @@ export class DocumentImportService {
         };
       }
 
-      // Jika PDF scan tanpa text layer -> jangan langsung mengekstrak; tawarkan OCR
-      if (readResult.ocrRequired) {
+      const ocrAlreadyApplied = readResult.pages.some((p) => p.ocrApplied);
+
+      // Jika PDF scan tanpa text layer DAN belum melalui OCR -> tawarkan OCR
+      if (readResult.ocrRequired && !ocrAlreadyApplied) {
         const scanDoc: CurriculumDocumentRecord = {
           ...initialDoc,
           fileFormat: 'PDF_SCAN',
@@ -444,8 +680,30 @@ export class DocumentImportService {
         };
       }
 
-      // Analisis struktur dokumen & filter jenjang instalasi
-      const subjects = curriculumService.getState().subjects;
+      // Analisis struktur dokumen & pisahkan validasi ketersediaan CP aktual jenjang instalasi
+      const curState = curriculumService.getState();
+      const subjects = curState.subjects;
+      const extractionMethod: ExtractionMethod = ocrAlreadyApplied
+        ? 'PDF_OCR_TESSERACT'
+        : readResult.fileFormat === 'DOCX'
+          ? 'DOCX_MAMMOTH'
+          : 'PDF_TEXT_LAYER';
+
+      const effectiveDetection =
+        precomputed?.detection ??
+        detectDocumentMetadata({
+          originalFilename: file.name,
+          pages: readResult.pages,
+          extractionMethod,
+          curriculums: curState.curriculums,
+          subjects: curState.subjects,
+          structures: curState.structures,
+          installationLevel: lockedLevel,
+        });
+
+      const allowLockedLevelExtraction =
+        effectiveDetection.cpContentAvailabilityStatus === 'CP_CONTENT_AVAILABLE';
+
       const analyzed = analyzeDocumentStructure({
         documentId: docId,
         targetCurriculumId: meta.targetCurriculumId,
@@ -453,25 +711,43 @@ export class DocumentImportService {
         lockedLevel,
         pages: readResult.pages,
         subjects,
-        extractionMethod:
-          readResult.fileFormat === 'DOCX' ? 'DOCX_MAMMOTH' : 'PDF_TEXT_LAYER',
+        extractionMethod,
+        allowLockedLevelExtraction,
       });
 
-      const validatedCandidates = analyzed.candidates.map((cand) =>
-        this.validateCandidate(cand)
-      );
+      const validatedCandidates = allowLockedLevelExtraction
+        ? analyzed.candidates.map((cand) => this.validateCandidate(cand))
+        : [];
 
       const extractedDocBase: CurriculumDocumentRecord = {
         ...initialDoc,
         fileFormat: readResult.fileFormat,
         pageCount: readResult.pageCount,
-        hasTextLayer: true,
-        ocrRequired: false,
+        hasTextLayer: readResult.hasTextLayer,
+        ocrRequired: readResult.ocrRequired,
+        ocrLowConfidencePages: precomputed?.ocrLowConfidencePages ?? [],
         pages: readResult.pages,
+        declaredEducationLevels: effectiveDetection.declaredEducationLevels,
+        detectedCpEducationLevels: effectiveDetection.detectedCpEducationLevels,
+        cpContentAvailabilityStatus:
+          effectiveDetection.cpContentAvailabilityStatus,
+        cpContentAvailabilityNote: effectiveDetection.cpContentAvailabilityNote,
+        isRegulationReferenceOnly: !allowLockedLevelExtraction,
+        matchedCurriculumId: effectiveDetection.matchedCurriculumId,
+        sourcePages: effectiveDetection.sourcePages,
+        metadataExtractionMethod: effectiveDetection.extractionMethod,
+        detectionConfidence: effectiveDetection.detectionConfidence,
+        metadataReviewStatus:
+          precomputed?.metadataReviewStatus ??
+          effectiveDetection.metadataReviewStatus,
+        metadataSources: effectiveDetection.sources,
+        metadataConflicts: effectiveDetection.conflicts,
         detectedLevels:
-          analyzed.detectedLevels.length > 0
-            ? analyzed.detectedLevels
-            : meta.educationLevelsDeclared,
+          effectiveDetection.detectedCpEducationLevels.length > 0
+            ? effectiveDetection.detectedCpEducationLevels
+            : analyzed.detectedLevels.length > 0
+              ? analyzed.detectedLevels
+              : meta.educationLevelsDeclared,
         skippedOtherLevelCount: analyzed.skippedOtherLevelCount,
         extractedCpCount: validatedCandidates.length,
         extractedTpCount: analyzed.tpHints.length,
@@ -493,10 +769,14 @@ export class DocumentImportService {
         candidates: nextCandidates,
       });
 
+      const resultMessage = !allowLockedLevelExtraction
+        ? `Dokumen disimpan sebagai referensi regulasi (NO_CP_CONTENT_FOR_INSTALLATION_LEVEL): konten CP aktual jenjang ${lockedLevel} tidak ditemukan pada file ini, sehingga CP ${lockedLevel} tidak diekstrak/diimpor.`
+        : `Dokumen diproses: ${validatedCandidates.length} kandidat CP jenjang ${lockedLevel} ditemukan${analyzed.skippedOtherLevelCount > 0 ? ` (${analyzed.skippedOtherLevelCount} entri jenjang lain dilewati otomatis)` : ''}.`;
+
       return {
         ok: true,
         document: finalDoc,
-        message: `Dokumen diproses: ${validatedCandidates.length} kandidat CP jenjang ${lockedLevel} ditemukan${analyzed.skippedOtherLevelCount > 0 ? ` (${analyzed.skippedOtherLevelCount} entri jenjang lain dilewati otomatis)` : ''}.`,
+        message: resultMessage,
       };
     } catch (err) {
       const reason =
@@ -629,10 +909,31 @@ export class DocumentImportService {
     if (!doc) return { ok: false, count: 0, message: 'Dokumen tidak ditemukan.' };
 
     const lockedLevel = curriculumService.getLockedEducationLevel();
-    const subjects = curriculumService.getState().subjects;
+    const curState = curriculumService.getState();
+    const subjects = curState.subjects;
     const hasCorrection = doc.pages.some(
       (p) => typeof p.correctedText === 'string' && p.correctedText.trim().length > 0
     );
+    const extractionMethod: ExtractionMethod = hasCorrection
+      ? 'MANUAL_CORRECTION'
+      : doc.fileFormat === 'DOCX'
+        ? 'DOCX_MAMMOTH'
+        : doc.fileFormat === 'PDF_SCAN'
+          ? 'PDF_OCR_TESSERACT'
+          : 'PDF_TEXT_LAYER';
+
+    const reDetection = detectDocumentMetadata({
+      originalFilename: doc.originalFilename ?? doc.fileName,
+      pages: doc.pages,
+      extractionMethod,
+      curriculums: curState.curriculums,
+      subjects: curState.subjects,
+      structures: curState.structures,
+      installationLevel: lockedLevel,
+    });
+
+    const allowLockedLevelExtraction =
+      reDetection.cpContentAvailabilityStatus === 'CP_CONTENT_AVAILABLE';
 
     const analyzed = analyzeDocumentStructure({
       documentId: doc.id,
@@ -641,16 +942,13 @@ export class DocumentImportService {
       lockedLevel,
       pages: doc.pages,
       subjects,
-      extractionMethod: hasCorrection
-        ? 'MANUAL_CORRECTION'
-        : doc.fileFormat === 'DOCX'
-          ? 'DOCX_MAMMOTH'
-          : doc.fileFormat === 'PDF_SCAN'
-            ? 'PDF_OCR_TESSERACT'
-            : 'PDF_TEXT_LAYER',
+      extractionMethod,
+      allowLockedLevelExtraction,
     });
 
-    const validated = analyzed.candidates.map((c) => this.validateCandidate(c));
+    const validated = allowLockedLevelExtraction
+      ? analyzed.candidates.map((c) => this.validateCandidate(c))
+      : [];
     // Pertahankan kandidat yang sudah terimpor, ganti kandidat non-impor dari dokumen ini
     const preserved = this.state.candidates.filter(
       (c) =>
@@ -661,10 +959,17 @@ export class DocumentImportService {
     const updatedDoc = this.recomputeDocumentStatus(
       {
         ...doc,
+        declaredEducationLevels: reDetection.declaredEducationLevels,
+        detectedCpEducationLevels: reDetection.detectedCpEducationLevels,
+        cpContentAvailabilityStatus: reDetection.cpContentAvailabilityStatus,
+        cpContentAvailabilityNote: reDetection.cpContentAvailabilityNote,
+        isRegulationReferenceOnly: !allowLockedLevelExtraction,
         detectedLevels:
-          analyzed.detectedLevels.length > 0
-            ? analyzed.detectedLevels
-            : doc.detectedLevels,
+          reDetection.detectedCpEducationLevels.length > 0
+            ? reDetection.detectedCpEducationLevels
+            : analyzed.detectedLevels.length > 0
+              ? analyzed.detectedLevels
+              : doc.detectedLevels,
         skippedOtherLevelCount: analyzed.skippedOtherLevelCount,
         extractedCpCount: validated.length,
         extractedTpCount: analyzed.tpHints.length,
@@ -680,6 +985,14 @@ export class DocumentImportService {
       ),
       candidates: nextCandidates,
     });
+
+    if (!allowLockedLevelExtraction) {
+      return {
+        ok: true,
+        count: 0,
+        message: `NO_CP_CONTENT_FOR_INSTALLATION_LEVEL: Konten CP aktual untuk jenjang ${lockedLevel} tidak ditemukan. Dokumen dipertahankan sebagai referensi regulasi dan CP ${lockedLevel} tidak diimpor.`,
+      };
+    }
 
     return {
       ok: true,
@@ -818,6 +1131,23 @@ export class DocumentImportService {
         importedCount: 0,
         skippedCount: 0,
         message: 'Dokumen tidak ditemukan.',
+      };
+    }
+
+    const lockedLevel = curriculumService.getLockedEducationLevel();
+    const hasNoInstallationCpContent =
+      doc.cpContentAvailabilityStatus ===
+        'NO_CP_CONTENT_FOR_INSTALLATION_LEVEL' ||
+      (Array.isArray(doc.detectedCpEducationLevels) &&
+        doc.detectedCpEducationLevels.length > 0 &&
+        !doc.detectedCpEducationLevels.includes(lockedLevel));
+
+    if (hasNoInstallationCpContent) {
+      return {
+        ok: false,
+        importedCount: 0,
+        skippedCount: 0,
+        message: `NO_CP_CONTENT_FOR_INSTALLATION_LEVEL: Dokumen "${doc.documentName}" tersimpan sebagai referensi regulasi tanpa konten CP ${lockedLevel}, sehingga impor CP ${lockedLevel} diblokir.`,
       };
     }
 

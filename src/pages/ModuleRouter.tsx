@@ -23,17 +23,30 @@ const Phase0ReferencePage = lazy(() =>
   }))
 );
 
+import type { PipelineNavigationOptions } from '../components/shared/CurriculumPipelineBar';
+
 export interface ModuleRouterProps {
   activeModule: ModuleId;
   currentProfile: MockUserProfile;
-  onNavigate: (moduleId: ModuleId) => void;
+  onNavigate: (moduleId: ModuleId, options?: PipelineNavigationOptions) => void;
+  navIntent?: {
+    moduleId: ModuleId;
+    tab?: string;
+    documentId?: string;
+    cpId?: string;
+    nonce: number;
+  } | null;
 }
 
 export function ModuleRouter({
   activeModule,
   currentProfile,
   onNavigate,
+  navIntent,
 }: ModuleRouterProps) {
+  const activeIntent =
+    navIntent && navIntent.moduleId === activeModule ? navIntent : null;
+
   switch (activeModule) {
     case 'dashboard':
       return (
@@ -51,13 +64,31 @@ export function ModuleRouter({
     case 'learning-groups':
       return <LearningGroupsModule currentProfile={currentProfile} />;
     case 'curriculum':
-      return <CurriculumModule currentProfile={currentProfile} />;
+      return (
+        <CurriculumModule
+          currentProfile={currentProfile}
+          onNavigate={onNavigate}
+          navIntent={activeIntent}
+        />
+      );
     case 'cp':
-      return <CpModule currentProfile={currentProfile} />;
+      return (
+        <CpModule
+          currentProfile={currentProfile}
+          onNavigate={onNavigate}
+          navIntent={activeIntent}
+        />
+      );
     case 'tp':
-      return <TpModule currentProfile={currentProfile} />;
+      return (
+        <TpModule
+          currentProfile={currentProfile}
+          onNavigate={onNavigate}
+          navIntent={activeIntent}
+        />
+      );
     case 'atp':
-      return <AtpModule />;
+      return <AtpModule onNavigate={onNavigate} />;
     case 'assessment':
       return <AssessmentModule />;
     case 'grade-processing':
