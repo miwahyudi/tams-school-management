@@ -230,8 +230,90 @@ export class LocalStorageDocumentImportRepository
     if (typeof window === 'undefined' || !window.localStorage) return;
     try {
       window.localStorage.setItem(this.storageKey, JSON.stringify(state));
+      return;
     } catch {
-      // Abaikan jika kuota penyimpanan penuh
+      // Lanjut ke komprasi bertahap jika melebihi kuota localStorage browser
+    }
+
+    const candidatePagesByDoc = new Map<string, Set<number>>();
+    for (const cand of state.candidates) {
+      const set = candidatePagesByDoc.get(cand.sourceDocumentId) ?? new Set<number>();
+      set.add(cand.sourcePage);
+      candidatePagesByDoc.set(cand.sourceDocumentId, set);
+    }
+
+    try {
+      // Tahap 1: Hilangkan duplikasi tableRows pada dokumen besar (>100 hal.) karena teks baris sudah tersimpan di pages[].text
+      const strippedTables: DocumentImportState = {
+        ...state,
+        documents: state.documents.map((doc) =>
+          doc.pages.length > 100
+            ? {
+                ...doc,
+                pages: doc.pages.map((p) =>
+                  p.tableRows.length > 0 ? { ...p, tableRows: [] } : p
+                ),
+              }
+            : doc
+        ),
+      };
+      window.localStorage.setItem(
+        this.storageKey,
+        JSON.stringify(strippedTables)
+      );
+      return;
+    } catch {
+      // Lanjut ke Tahap 2 bila teks ribuan halaman masih melampaui kuota browser (~5 MiB)
+    }
+
+    try {
+      // Tahap 2: Pertahankan penuh halaman awal, sourcePages, halaman terkoreksi, dan halaman CP kandidat/jenjang instalasi; ringkas halaman lainnya
+      const compacted: DocumentImportState = {
+        ...state,
+        documents: state.documents.map((doc) => {
+          if (doc.pages.length <= 100) return doc;
+          const keepPages = new Set<number>([
+            ...(doc.sourcePages ?? []),
+            ...(candidatePagesByDoc.get(doc.id) ?? []),
+          ]);
+          let keptCpSample = 0;
+          return {
+            ...doc,
+            pages: doc.pages.map((p) => {
+              const hasCorrection =
+                typeof p.correctedText === 'string' &&
+                p.correctedText.trim().length > 0;
+              const isFrontPage = p.pageNumber <= 25;
+              const looksLikeCpPage =
+                keptCpSample < 40 &&
+                /\b(Capaian Pembelajaran|Fase\s+[A-F]|Elemen|Peserta\s+didik|Murid)\b/i.test(
+                  p.text
+                );
+              if (looksLikeCpPage) keptCpSample += 1;
+
+              if (
+                isFrontPage ||
+                hasCorrection ||
+                keepPages.has(p.pageNumber) ||
+                looksLikeCpPage
+              ) {
+                return { ...p, tableRows: [] };
+              }
+              return {
+                ...p,
+                tableRows: [],
+                text:
+                  p.text.length > 280
+                    ? `${p.text.slice(0, 280)} [disingkat untuk penyimpanan lokal]`
+                    : p.text,
+              };
+            }),
+          };
+        }),
+      };
+      window.localStorage.setItem(this.storageKey, JSON.stringify(compacted));
+    } catch {
+      // Jangan lempar error tak tertangani bila browser menolak seluruh penulisan storage
     }
   }
 

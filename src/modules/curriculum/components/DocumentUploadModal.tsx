@@ -8,6 +8,7 @@ import {
   RefreshCw,
   RotateCcw,
   Sparkles,
+  XCircle,
 } from 'lucide-react';
 import {
   Alert,
@@ -22,6 +23,7 @@ import { useToast } from '../../../hooks/useToast';
 import {
   DOCUMENT_TYPE_LABELS,
   documentImportService,
+  isNonFinalDocumentType,
   validateUploadMetadata,
 } from '../../../services/documentProcessing/documentImportService';
 import type { AuditActor } from '../../../services/institution/institutionService';
@@ -106,6 +108,7 @@ export function DocumentUploadModal({
   const { addToast } = useToast();
   const documentNameInputRef = useRef<HTMLInputElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const inspectAbortRef = useRef<AbortController | null>(null);
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [uploadMeta, setUploadMeta] = useState<DocumentUploadMetadataInput>(
@@ -137,6 +140,10 @@ export function DocumentUploadModal({
   const [duplicateConfirmed, setDuplicateConfirmed] = useState(false);
 
   const resetAllState = () => {
+    if (inspectAbortRef.current) {
+      inspectAbortRef.current.abort();
+      inspectAbortRef.current = null;
+    }
     setSelectedFile(null);
     setUploadMeta(createEmptyMetadata());
     setUploadErrors({});
@@ -200,6 +207,12 @@ export function DocumentUploadModal({
     file: File,
     options: { preserveUserEdits: boolean }
   ) => {
+    if (inspectAbortRef.current) {
+      inspectAbortRef.current.abort();
+    }
+    const abortController = new AbortController();
+    inspectAbortRef.current = abortController;
+
     const preserved = options.preserveUserEdits
       ? userEditedFields
       : new Set<keyof DocumentUploadMetadataInput>();
@@ -217,11 +230,29 @@ export function DocumentUploadModal({
 
     const res = await documentImportService.inspectFileAndDetectMetadata(
       file,
-      (upd) => setOcrProgress(upd)
+      {
+        onProgress: (upd) => setOcrProgress(upd),
+        signal: abortController.signal,
+      }
     );
+
+    if (inspectAbortRef.current === abortController) {
+      inspectAbortRef.current = null;
+    }
 
     setIsDetecting(false);
     setOcrProgress(null);
+
+    if (res.aborted) {
+      setInspectionError(null);
+      addToast({
+        variant: 'info',
+        title: 'Pembacaan dokumen dibatalkan',
+        description:
+          'Pembacaan bertahap dihentikan atas permintaan Anda. Anda dapat memilih file lain atau klik Baca Ulang Dokumen.',
+      });
+      return;
+    }
 
     if (!res.ok || !res.detection) {
       setInspectionError(
@@ -252,12 +283,22 @@ export function DocumentUploadModal({
 
     addToast({
       variant:
-        res.detection.conflicts.length > 0 || !res.detection.curriculumVersion
+        res.detection.isDraftOrNonFinal ||
+        res.detection.conflicts.length > 0 ||
+        !res.detection.curriculumVersion
           ? 'info'
           : 'success',
-      title: 'Metadata dokumen terdeteksi otomatis',
+      title: res.detection.isDraftOrNonFinal
+        ? `Terdeteksi ${res.detection.documentLifecycleStatus} (Non-Final)`
+        : 'Metadata dokumen terdeteksi otomatis',
       description: `Terbaca ${res.pageCount} halaman (${res.fileFormat}). Periksa status dan sumber deteksi sebelum menyimpan.`,
     });
+  };
+
+  const handleCancelInspection = () => {
+    if (inspectAbortRef.current) {
+      inspectAbortRef.current.abort();
+    }
   };
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
@@ -331,9 +372,14 @@ export function DocumentUploadModal({
     uploadMeta.regulationNumber
   );
 
+  const isDraftOrNonFinal =
+    detection?.isDraftOrNonFinal === true ||
+    isNonFinalDocumentType(uploadMeta.documentType);
+
   const isRegulationReferenceOnly =
+    isDraftOrNonFinal ||
     detection?.cpContentAvailabilityStatus ===
-    'NO_CP_CONTENT_FOR_INSTALLATION_LEVEL';
+      'NO_CP_CONTENT_FOR_INSTALLATION_LEVEL';
 
   const handleUploadSubmit = async () => {
     const errs = validateUploadMetadata(uploadMeta, selectedFile, {
@@ -459,9 +505,11 @@ export function DocumentUploadModal({
             >
               {isUploading
                 ? 'Menyimpan Dokumen...'
-                : isRegulationReferenceOnly
-                  ? 'Simpan sebagai Referensi Regulasi'
-                  : 'Unggah & Proses ke Pustaka'}
+                : isDraftOrNonFinal
+                  ? 'Simpan sebagai Arsip Draf / Audit'
+                  : isRegulationReferenceOnly
+                    ? 'Simpan sebagai Referensi Regulasi'
+                    : 'Unggah & Proses ke Pustaka'}
             </Button>
           </div>
         </div>
@@ -474,7 +522,7 @@ export function DocumentUploadModal({
             htmlFor="curriculum-doc-file-input"
             className="block text-xs font-semibold text-slate-700"
           >
-            File Dokumen Resmi (.pdf atau .docx, maks. 10 MB){' '}
+            File Dokumen Resmi (.pdf atau .docx, maks. 20 MiB){' '}
             <span className="text-rose-600">*</span>
           </label>
           <input
@@ -503,6 +551,13 @@ export function DocumentUploadModal({
                   Keyakinan Deteksi: {detection.detectionConfidence}%
                 </Badge>
               )}
+              {detection?.documentLifecycleStatus && (
+                <Badge
+                  variant={detection.isDraftOrNonFinal ? 'warning' : 'success'}
+                >
+                  {detection.documentLifecycleStatus}
+                </Badge>
+              )}
             </div>
           )}
           {uploadErrors.file && (
@@ -510,12 +565,23 @@ export function DocumentUploadModal({
           )}
         </div>
 
-        {/* 2. Indikator Pembacaan & OCR Lokal */}
+        {/* 2. Indikator Pembacaan Bertahap & OCR Lokal */}
         {isDetecting && (
           <div className="rounded-lg border border-blue-200 bg-blue-50 px-4 py-3 space-y-2">
-            <div className="flex items-center gap-2 text-xs font-semibold text-blue-900">
-              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-              <span>Membaca dokumen dan mendeteksi metadata...</span>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-blue-900">
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                <span>Membaca dokumen secara bertahap dan mendeteksi metadata...</span>
+              </div>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={handleCancelInspection}
+                leftIcon={<XCircle className="w-3.5 h-3.5" />}
+              >
+                Batalkan Pembacaan
+              </Button>
             </div>
             {ocrProgress && (
               <div className="space-y-1">
@@ -535,6 +601,16 @@ export function DocumentUploadModal({
               </div>
             )}
           </div>
+        )}
+
+        {detection && detection.isDraftOrNonFinal && (
+          <Alert
+            variant="warning"
+            title={`Klasifikasi Dokumen Non-Final (${detection.documentLifecycleStatus}) · Diblokir dari Master CP`}
+          >
+            {detection.nonFinalReason ??
+              'Dokumen terdeteksi sebagai draf/rancangan/matriks/audit perubahan dan tidak boleh otomatis menjadi regulasi final atau sumber Master CP.'}
+          </Alert>
         )}
 
         {inspectionError && (
@@ -649,27 +725,35 @@ export function DocumentUploadModal({
                 }));
               }}
             />
-            {detection && detection.regulationNumberCandidates.length > 1 && (
-              <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                <span className="text-[11px] text-slate-500">Kandidat:</span>
-                {detection.regulationNumberCandidates.map((cand) => (
-                  <button
-                    key={cand.value}
-                    type="button"
-                    onClick={() => {
-                      markFieldEdited('regulationNumber');
-                      setUploadMeta((prev) => ({
-                        ...prev,
-                        regulationNumber: cand.value,
-                      }));
-                    }}
-                    className="text-[11px] font-mono px-1.5 py-0.5 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 cursor-pointer"
-                  >
-                    {cand.value} (Hal. {cand.pages.join(',')})
-                  </button>
-                ))}
-              </div>
-            )}
+            {detection &&
+              (detection.regulationNumberCandidates.length > 1 ||
+                (detection.isDraftOrNonFinal &&
+                  detection.regulationNumberCandidates.length > 0)) && (
+                <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                  <span className="text-[11px] text-slate-500">
+                    {detection.isDraftOrNonFinal
+                      ? 'Referensi SK terpisah:'
+                      : 'Kandidat:'}
+                  </span>
+                  {detection.regulationNumberCandidates.map((cand) => (
+                    <button
+                      key={cand.value}
+                      type="button"
+                      onClick={() => {
+                        markFieldEdited('regulationNumber');
+                        setUploadMeta((prev) => ({
+                          ...prev,
+                          regulationNumber: cand.value,
+                        }));
+                      }}
+                      className="text-[11px] font-mono px-1.5 py-0.5 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 cursor-pointer"
+                    >
+                      {cand.value} (Hal. {cand.pages.slice(0, 4).join(',')}
+                      {cand.pages.length > 4 ? ',…' : ''})
+                    </button>
+                  ))}
+                </div>
+              )}
           </div>
         </div>
 

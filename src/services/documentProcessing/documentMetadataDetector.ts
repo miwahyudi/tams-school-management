@@ -7,6 +7,7 @@ import type {
   CpContentAvailabilityStatus,
   CurriculumDocumentType,
   CurriculumMatchCandidate,
+  DocumentLifecycleStatus,
   DocumentMetadataDetectionResult,
   ExtractedPageContent,
   ExtractionMethod,
@@ -145,7 +146,78 @@ function smartTitleCaseIfAllCaps(raw: string): string {
     .join(' ');
 }
 
-function detectDocumentTitle(pages: ExtractedPageContent[]): {
+const GENERIC_NON_TITLE_HEADINGS = new Set([
+  'STATUS DOKUMEN',
+  'DAFTAR ISI',
+  'KATA PENGANTAR',
+  'PENDAHULUAN',
+  'LATAR BELAKANG',
+  'TUJUAN',
+  'CAKUPAN HITUNGAN',
+  'BATASAN',
+  'MENGAPA KOSONG',
+  'PERUBAHAN REGULASI',
+  'PENGGUNAAN',
+  'CATATAN',
+  'KETERANGAN',
+  'RINGKASAN',
+  'LAMPIRAN',
+  'ELEMEN',
+  'DESKRIPSI',
+  'CP_ID',
+  'KODE_CP',
+  'MATA_PELAJARAN',
+  'JENJANG',
+  'FASE',
+  'KELAS',
+  'NOMOR_SK',
+  'STATUS_PERUBAHAN',
+  'KETERANGAN_PERUBAHAN',
+  'STATUS_VERIFIKASI',
+  'JENIS_PERUBAHAN',
+  'NARASI_CP',
+  'HALAMAN_SUMBER',
+]);
+
+function isGenericOrTableHeaderLine(line: string): boolean {
+  const cleaned = line.replace(/\s+/g, ' ').trim();
+  const upper = cleaned.toUpperCase();
+  if (!cleaned || cleaned.length < 4) return true;
+  if (GENERIC_NON_TITLE_HEADINGS.has(upper)) return true;
+  if (/^(?:LAMPIRAN\s*[IVX0-9]*|BAB\s*[IVX0-9]+|HALAMAN\s*\d+|NO\.?)$/i.test(cleaned)) {
+    return true;
+  }
+  // Header kolom snake_case seperti narasi_SK_046_2025 atau kode_cp narasi_SK_046_2025
+  const tokens = cleaned.split(/\s+/);
+  if (tokens.every((t) => /^[a-z0-9]+(?:_[a-z0-9]+)+$/i.test(t))) {
+    return true;
+  }
+  // Hanya nama mata pelajaran tunggal tanpa konteks judul dokumen
+  if (
+    tokens.length <= 4 &&
+    /^(?:IPAS|PJOK|MATEMATIKA|BAHASA INDONESIA|BAHASA INGGRIS|SENI MUSIK|SENI RUPA|SENI TARI|SENI TEATER|PENDIDIKAN PANCASILA|PENDIDIKAN AGAMA\s+\w+(?:\s+DAN\s+BUDI\s+PEKERTI)?)$/i.test(
+      cleaned
+    )
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function cleanFilenameFallbackTitle(originalFilename: string): string {
+  const base = originalFilename
+    .replace(/\.(?:pdf|docx)$/i, '')
+    .replace(/_[0-9a-f]{6,12}$/i, '')
+    .replace(/[_]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return base;
+}
+
+function detectDocumentTitle(
+  pages: ExtractedPageContent[],
+  originalFilename: string
+): {
   title: string;
   pages: number[];
   snippet: string;
@@ -155,10 +227,12 @@ function detectDocumentTitle(pages: ExtractedPageContent[]): {
     return { title: '', pages: [], snippet: '', ambiguous: false };
   }
 
+  const headPages = pages.slice(0, 4);
   const p1Lines = getEffectivePageLines(pages[0]);
-  const p2Lines = pages[1] ? getEffectivePageLines(pages[1]) : [];
-  const combinedHeadLines = [...p1Lines.slice(0, 35), ...p2Lines.slice(0, 10)];
-  const joinedP1 = p1Lines.slice(0, 28).join(' ');
+  const joinedHeadText = headPages
+    .slice(0, 2)
+    .map((p) => getEffectivePageLines(p).slice(0, 30).join(' '))
+    .join(' ');
 
   const truncateCleanly = (text: string, max = 320): string => {
     if (text.length <= max) return text;
@@ -167,9 +241,9 @@ function detectDocumentTitle(pages: ExtractedPageContent[]): {
     return (lastSpace > max * 0.6 ? cut.slice(0, lastSpace) : cut).trim();
   };
 
-  // 1. Pola judul resmi Keputusan / Peraturan / Surat Keputusan ... TENTANG ...
-  const decreeMatch = joinedP1.match(
-    /((?:KEPUTUSAN|PERATURAN|SURAT\s+KEPUTUSAN)\s+(?:KEPALA|MENTERI)[\s\S]{10,240}?(?:TENTANG\s+[^.;:\n]{10,240}))/i
+  // 1. Pola judul resmi Keputusan / Peraturan / Rancangan / Surat Keputusan ... TENTANG ...
+  const decreeMatch = joinedHeadText.match(
+    /((?:RANCANGAN\s+)?(?:KEPUTUSAN|PERATURAN|SURAT\s+KEPUTUSAN)\s+(?:KEPALA|MENTERI)[\s\S]{10,240}?(?:TENTANG\s+[^.;:\n]{10,240}))/i
   );
   if (decreeMatch?.[1]) {
     const rawMatched = decreeMatch[1]
@@ -199,9 +273,9 @@ function detectDocumentTitle(pages: ExtractedPageContent[]): {
     }
   }
 
-  // 2. Pola gabungan baris KEPUTUSAN / PERATURAN + NOMOR + TENTANG
+  // 2. Pola gabungan baris KEPUTUSAN / PERATURAN / RANCANGAN + NOMOR + TENTANG pada halaman awal
   const headerStartIdx = p1Lines.findIndex((l) =>
-    /^(?:KEPUTUSAN|PERATURAN|SURAT\s+KEPUTUSAN|PEDOMAN|PANDUAN|STANDAR|CAPAIAN\s+PEMBELAJARAN)\b/i.test(
+    /^(?:RANCANGAN\s+)?(?:KEPUTUSAN|PERATURAN|SURAT\s+KEPUTUSAN|PEDOMAN|PANDUAN|STANDAR|MATRIKS\s+PERUBAHAN|AUDIT|CAPAIAN\s+PEMBELAJARAN)\b/i.test(
       l
     )
   );
@@ -236,7 +310,7 @@ function detectDocumentTitle(pages: ExtractedPageContent[]): {
       }
     }
     const merged = collected.join(' ').replace(/\s+/g, ' ').trim();
-    if (merged.length >= 12) {
+    if (merged.length >= 12 && !isGenericOrTableHeaderLine(merged)) {
       return {
         title: truncateCleanly(smartTitleCaseIfAllCaps(merged), 320),
         pages: [1],
@@ -246,32 +320,100 @@ function detectDocumentTitle(pages: ExtractedPageContent[]): {
     }
   }
 
-  // 3. Heading lampiran atau heading bermakna pada halaman 1
-  const rawP1Lines = getRawPageLines(pages[0]);
-  const meaningfulHeading =
-    pages[0].headings.find(
-      (h) =>
-        h.length >= 12 &&
-        !/^(?:LAMPIRAN\s*[IVX0-9]*|BAB\s*[IVX0-9]+|HALAMAN\s*\d+)$/i.test(
-          h.trim()
-        )
-    ) ??
-    combinedHeadLines.find(
-      (l, idx) =>
-        l.length >= 14 &&
-        l.length <= 160 &&
-        !/^(?:LAMPIRAN\s*[IVX0-9]*|BAB\s*[IVX0-9]+|HALAMAN\s*\d+|NO\.?|MATA PELAJARAN|FASE\s+[A-F])$/i.test(
-          l
-        ) &&
-        !(rawP1Lines[idx] ?? '').includes('|') &&
-        !/^(?:peserta didik|pada akhir fase)\b/i.test(l)
-    );
+  // 3. Analisis judul dokumen secara kontekstual lintas halaman 1–4 (menghindari jebakan heading pertama seperti "STATUS DOKUMEN")
+  const titleCandidates: Array<{
+    text: string;
+    pageNumber: number;
+    score: number;
+  }> = [];
 
-  if (meaningfulHeading) {
+  for (const page of headPages) {
+    const effLines = getEffectivePageLines(page);
+    const rawLines = getRawPageLines(page);
+    const linePool: Array<{ text: string; isHeading: boolean; lineIndex: number }> =
+      [];
+
+    effLines.slice(0, 20).forEach((line, idx) => {
+      const isRawTable = (rawLines[idx] ?? '').includes('|');
+      if (isRawTable) return;
+      const isHeading = page.headings.some(
+        (h) => h.trim().toLowerCase() === line.toLowerCase()
+      );
+      linePool.push({ text: line, isHeading, lineIndex: idx });
+    });
+
+    page.headings.forEach((h) => {
+      const clean = h.replace(/\|/g, ' ').replace(/\s+/g, ' ').trim();
+      if (
+        !linePool.some((x) => x.text.toLowerCase() === clean.toLowerCase())
+      ) {
+        linePool.push({ text: clean, isHeading: true, lineIndex: 0 });
+      }
+    });
+
+    for (const item of linePool) {
+      const cand = item.text.trim();
+      if (cand.length < 10 || cand.length > 180) continue;
+      if (isGenericOrTableHeaderLine(cand)) continue;
+      if (
+        /^(?:peserta didik|murid|pada akhir fase|saya tidak akan|gunakan sebagai|perbandingan redaksi|menunggu ekstraksi|belum ada pasangan|file ini menyiapkan|tetap \d+ kode|\d+ unit\b)/i.test(
+          cand
+        )
+      ) {
+        continue;
+      }
+
+      const words = cand.split(/\s+/);
+      let score = 0;
+      if (item.isHeading) score += 10;
+      if (item.lineIndex <= 3) score += 6;
+      if (words.length >= 4 && words.length <= 16) score += 14;
+      else if (words.length === 3) score += 6;
+      else if (words.length <= 2) score -= 12;
+
+      if (
+        /\b(?:draf|draft|rancangan|matriks\s+perubahan|log\s+perubahan|audit|panduan|pedoman|master\s+cp|capaian\s+pembelajaran|kurikulum)\b/i.test(
+          cand
+        )
+      ) {
+        score += 24;
+      }
+      if (/\b(?:struktur\s+data|belum\s+siap\s+impor|sk\s*\d+|sd\/mi|paud)\b/i.test(cand)) {
+        score += 12;
+      }
+      // Judul biasanya bukan kalimat pernyataan berakhiran titik dengan kata ganti orang pertama/instruksi
+      if (/[.?!]$/.test(cand) && words.length > 10) score -= 10;
+      // Halaman 1 hanya sedikit lebih diutamakan jika sama kuatnya
+      score += Math.max(0, 4 - page.pageNumber);
+
+      if (score >= 22) {
+        titleCandidates.push({
+          text: cand,
+          pageNumber: page.pageNumber,
+          score,
+        });
+      }
+    }
+  }
+
+  titleCandidates.sort((a, b) => b.score - a.score || a.pageNumber - b.pageNumber);
+  if (titleCandidates.length > 0) {
+    const best = titleCandidates[0];
     return {
-      title: smartTitleCaseIfAllCaps(meaningfulHeading).slice(0, 200),
+      title: truncateCleanly(smartTitleCaseIfAllCaps(best.text), 220),
+      pages: [best.pageNumber],
+      snippet: best.text,
+      ambiguous: best.score < 36,
+    };
+  }
+
+  // 4. Fallback kontekstual dari nama file bila halaman awal hanya berisi tabel/indeks tanpa judul eksplisit
+  const fallbackFromFile = cleanFilenameFallbackTitle(originalFilename);
+  if (fallbackFromFile.length >= 6) {
+    return {
+      title: fallbackFromFile,
       pages: [1],
-      snippet: meaningfulHeading,
+      snippet: `Ditentukan secara kontekstual dari nama berkas (${originalFilename})`,
       ambiguous: true,
     };
   }
@@ -281,7 +423,12 @@ function detectDocumentTitle(pages: ExtractedPageContent[]): {
 
 function detectRegulationNumbers(pages: ExtractedPageContent[]): {
   primary: string;
-  candidates: Array<{ value: string; pages: number[]; isHeaderContext: boolean }>;
+  candidates: Array<{
+    value: string;
+    pages: number[];
+    isHeaderContext: boolean;
+    hasNonCitationHit: boolean;
+  }>;
 } {
   const map = new Map<
     string,
@@ -336,15 +483,27 @@ function detectRegulationNumbers(pages: ExtractedPageContent[]): {
         (page.pageNumber === 1 && idx < 22 && !isReferenceLine) ||
         (!isReferenceLine && /\bSALINAN\b|\bLAMPIRAN\s+[IVX0-9]+/i.test(line));
 
-      // Pola slash resmi e.g. 046/H/KR/2025, 032/H/KR/2024, 12/M/2024
+      // 1. Pola SK ringkas/lengkap, mis. "SK 020/2026", "SK 046/2025", "SK 046/H/KR/2025"
+      const skRegex =
+        /\bSK\s+(?:NOMOR\s+|NO\.?\s*)?(\d{1,4}(?:\/[A-Z0-9.-]{1,8}){0,4}\/\d{4})\b/gi;
+      let m: RegExpExecArray | null;
+      while ((m = skRegex.exec(line)) !== null) {
+        const inner = m[1].toUpperCase();
+        // Jika format penuh seperti 046/H/KR/2025 (memiliki segmen huruf), normalisasi tanpa duplikasi "SK " vs "046/H/KR/2025";
+        // Jika format ringkas <nomor>/<tahun> seperti 020/2026 atau 046/2025, pertahankan awalan "SK " agar jelas (SK 020/2026, SK 046/2025).
+        const hasAlphaSegment = /\/[A-Z]{1,6}\//.test(inner);
+        const normalized = hasAlphaSegment ? inner : `SK ${inner}`;
+        addCandidate(normalized, page.pageNumber, isHeader, isReferenceLine);
+      }
+
+      // 2. Pola slash resmi e.g. 046/H/KR/2025, 032/H/KR/2024, 12/M/2024
       const slashRegex =
         /\b(\d{1,4}\/[A-Z]{1,6}(?:\/[A-Z0-9.-]{1,8}){0,4}\/\d{4})\b/gi;
-      let m: RegExpExecArray | null;
       while ((m = slashRegex.exec(line)) !== null) {
         addCandidate(m[1].toUpperCase(), page.pageNumber, isHeader, isReferenceLine);
       }
 
-      // Pola NOMOR: ...
+      // 3. Pola NOMOR: ... (di luar tanggal)
       const labeledRegex =
         /(?:NOMOR|NO\.?)\s*[:-]?\s*([A-Z0-9]{1,8}(?:\/[A-Z0-9.-]{1,10}){1,5}|\d{1,4}\s+TAHUN\s+\d{4})/gi;
       while ((m = labeledRegex.exec(line)) !== null) {
@@ -363,6 +522,7 @@ function detectRegulationNumbers(pages: ExtractedPageContent[]): {
       value: item.value,
       pages: Array.from(item.pages).sort((a, b) => a - b),
       isHeaderContext: item.isHeaderContext,
+      hasNonCitationHit: item.hasNonCitationHit,
     }))
     .sort((a, b) => {
       if (a.isHeaderContext !== b.isHeaderContext) {
@@ -412,13 +572,20 @@ function detectRegulationYears(
     }
   };
 
-  // 1. Dari nomor regulasi utama
+  // 1. Dari nomor regulasi utama dan/atau referensi nomor regulasi yang terdeteksi
   if (primaryRegNumber) {
     const match = primaryRegNumber.match(/\b(20\d{2}|19\d{2})\b/);
     if (match?.[1]) {
       const regPages =
         allRegNumbers.find((r) => r.value === primaryRegNumber)?.pages ?? [1];
       regPages.forEach((p) => pushYear(match[1], 'NOMOR_REGULASI', p));
+    }
+  } else {
+    for (const regCand of allRegNumbers) {
+      const match = regCand.value.match(/\b(20\d{2}|19\d{2})\b/);
+      if (match?.[1]) {
+        regCand.pages.forEach((p) => pushYear(match[1], 'NOMOR_REGULASI', p));
+      }
     }
   }
 
@@ -505,7 +672,253 @@ function detectRegulationYears(
   };
 }
 
-function detectDocumentType(pages: ExtractedPageContent[]): {
+interface LifecycleDetectionResult {
+  lifecycleStatus: DocumentLifecycleStatus;
+  isDraftOrNonFinal: boolean;
+  nonFinalReason?: string;
+  preferredDocType?: CurriculumDocumentType;
+  pages: number[];
+  cues: string[];
+}
+
+/**
+ * Tahap pra-klasifikasi: mendeteksi status DRAF / RANCANGAN / MATRIKS_PERUBAHAN / AUDIT_PERUBAHAN
+ * SEBELUM menetapkan kategori dokumen final agar dokumen draf/audit tidak pernah dianggap sebagai Keputusan resmi.
+ */
+function detectDocumentLifecycle(
+  pages: ExtractedPageContent[],
+  originalFilename: string
+): LifecycleDetectionResult {
+  if (pages.length === 0) {
+    return {
+      lifecycleStatus: 'PANDUAN_PENDUKUNG',
+      isDraftOrNonFinal: false,
+      pages: [],
+      cues: [],
+    };
+  }
+
+  const lowerFile = originalFilename.toLowerCase();
+  let draftScore = 0;
+  let rancanganScore = 0;
+  let matriksScore = 0;
+  let auditScore = 0;
+  let officialDecreeScore = 0;
+
+  const draftPages = new Set<number>();
+  const rancanganPages = new Set<number>();
+  const matriksPages = new Set<number>();
+  const auditPages = new Set<number>();
+  const officialPages = new Set<number>();
+  const cues: string[] = [];
+
+  const pushCue = (cue: string) => {
+    if (!cues.includes(cue)) cues.push(cue);
+  };
+
+  if (/(?:^|[_\-\s.])(?:draf|draft)(?:[_\-\s.]|$)/i.test(lowerFile)) {
+    draftScore += 6;
+    draftPages.add(1);
+    pushCue('Nama berkas bertanda DRAF');
+  }
+  if (/(?:^|[_\-\s.])rancangan(?:[_\-\s.]|$)/i.test(lowerFile)) {
+    rancanganScore += 6;
+    rancanganPages.add(1);
+    pushCue('Nama berkas bertanda RANCANGAN');
+  }
+  if (/(?:^|[_\-\s.])matriks(?:[_\-\s.]|$)/i.test(lowerFile)) {
+    matriksScore += 5;
+    matriksPages.add(1);
+    pushCue('Nama berkas bertanda Matriks');
+  }
+  if (/(?:log[_\-\s]*perubahan|audit)/i.test(lowerFile)) {
+    auditScore += 5;
+    auditPages.add(1);
+    pushCue('Nama berkas bertanda Log Perubahan/Audit');
+  }
+
+  for (const page of pages) {
+    const clean = getCleanPageText(page);
+    const lower = clean.toLowerCase();
+    const isEarlyPage = page.pageNumber <= 5;
+    const isEnactmentWindow = page.pageNumber <= 10;
+
+    // 1. Sinyal DRAF (pada halaman awal, header/judul, atau kolom kerja belum siap impor)
+    if (
+      (isEarlyPage &&
+        /\b(?:draf|draft)\b/i.test(clean)) ||
+      /\bdraf\s+(?:struktur\s+data|dokumen|kurikulum|master\s+cp|awal)\b/i.test(
+        clean
+      ) ||
+      /\b(?:belum\s+siap\s+impor|bukan\s+unggahan\s+final|kerangka\s+kerja\s+ekstraksi|sengaja\s+menandai\s+['"]?belum\s+ditetapkan['"]?)\b/i.test(
+        clean
+      )
+    ) {
+      draftScore += isEarlyPage ? 5 : 2;
+      draftPages.add(page.pageNumber);
+      pushCue('Penanda DRAF / Belum Siap Impor');
+    }
+
+    // 2. Sinyal RANCANGAN regulasi (harus merujuk pada dokumen regulasi / judul / watermark halaman awal, bukan kata prosa "rancangan ini" atau "rancangan pembelajaran")
+    const hasRegulatoryRancanganPhrase =
+      /\brancangan\s+(?:keputusan|peraturan|kepala\s+bskap|permendikdasmen|permendikbud|menteri|regulasi)\b/i.test(
+        clean
+      );
+    const hasStandaloneRancanganHeader =
+      page.pageNumber <= 3 &&
+      /^\s*rancangan(?:\s+(?:regulasi|kurikulum|final|awal))?\s*$/im.test(
+        page.correctedText ?? page.text
+      );
+    if (
+      (isEarlyPage && hasRegulatoryRancanganPhrase) ||
+      hasStandaloneRancanganHeader
+    ) {
+      rancanganScore += isEarlyPage ? 6 : 2;
+      rancanganPages.add(page.pageNumber);
+      pushCue('Penanda Rancangan Regulasi');
+    }
+
+    // 3. Sinyal MATRIKS PERUBAHAN
+    if (
+      /\bmatriks\s+perubahan\b/i.test(lower) ||
+      /\bperbandingan\s+(?:redaksi|narasi)\b/i.test(lower) ||
+      (/\bstatus_perubahan\b/i.test(lower) && /\bketerangan_perubahan\b/i.test(lower)) ||
+      (/\bnarasi_sk_046\b/i.test(lower) && /\bnarasi_sk_020\b/i.test(lower)) ||
+      /\b(?:narasi_lama|narasi_baru)\b/i.test(lower)
+    ) {
+      matriksScore += isEarlyPage ? 4 : 1;
+      matriksPages.add(page.pageNumber);
+      pushCue('Struktur Matriks / Perbandingan Perubahan');
+    }
+
+    // 4. Sinyal AUDIT / LOG PERUBAHAN
+    if (
+      /\b(?:rekap\s+audit|audit\s+(?:terdahulu|struktural)|log_perubahan|status_verifikasi)\b/i.test(
+        lower
+      ) ||
+      /\bperbandingan\s+redaksi\s+per\s+kode\s+cp\s+belum\s+dapat\s+ditetapkan\b/i.test(
+        lower
+      ) ||
+      /\bmenunggu\s+ekstraksi\s+dan\s+pencocokan\s+teks\s+kedua\s+dokumen\b/i.test(
+        lower
+      )
+    ) {
+      auditScore += isEarlyPage ? 4 : 1;
+      auditPages.add(page.pageNumber);
+      pushCue('Audit & Log Perubahan / Verifikasi');
+    }
+
+    // 5. Sinyal KEPUTUSAN RESMI (batang tubuh regulasi aktif yang disahkan)
+    if (isEnactmentWindow) {
+      if (
+        /\b(?:KEPUTUSAN|PERATURAN)\s+(?:KEPALA|MENTERI)[\s\S]{0,160}?\bNOMOR\b[\s\S]{0,80}?\bTENTANG\b/i.test(
+          clean
+        ) &&
+        !/\b(?:rancangan|draf|draft)\b/i.test(clean.slice(0, 120))
+      ) {
+        officialDecreeScore += 5;
+        officialPages.add(page.pageNumber);
+      }
+      if (
+        /\b(?:MEMUTUSKAN|MENETAPKAN)\s*:/i.test(clean) ||
+        /\bDitetapkan\s+di\s+[A-Za-zÀ-ÿ\s]+pada\s+tanggal\b/i.test(clean)
+      ) {
+        officialDecreeScore += 4;
+        officialPages.add(page.pageNumber);
+      }
+    }
+  }
+
+  // Jika regulasi telah disahkan lengkap (KEPUTUSAN/PERATURAN ... TENTANG + MEMUTUSKAN + Ditetapkan di ...) tanpa penanda DRAF/RANCANGAN di 3 halaman pembuka atau nama berkas, prioritaskan sebagai KEPUTUSAN_RESMI
+  const hasStrongNonFinalHeader =
+    rancanganPages.has(1) ||
+    rancanganPages.has(2) ||
+    rancanganPages.has(3) ||
+    draftPages.has(1) ||
+    draftPages.has(2) ||
+    draftPages.has(3);
+
+  if (officialDecreeScore >= 9 && !hasStrongNonFinalHeader) {
+    return {
+      lifecycleStatus: 'KEPUTUSAN_RESMI',
+      isDraftOrNonFinal: false,
+      pages: Array.from(officialPages).sort((a, b) => a - b),
+      cues: ['Batang Tubuh Keputusan Resmi'],
+    };
+  }
+
+  // Evaluasi status DRAF / RANCANGAN / MATRIKS / AUDIT sebelum menetapkan kategori final
+  if (rancanganScore >= 5 && rancanganScore >= draftScore) {
+    return {
+      lifecycleStatus: 'RANCANGAN_REGULASI',
+      isDraftOrNonFinal: true,
+      nonFinalReason:
+        'Dokumen terdeteksi sebagai Rancangan Regulasi (belum ditetapkan sebagai keputusan final) dan tidak diizinkan menjadi sumber impor otomatis Master CP.',
+      preferredDocType: 'RANCANGAN_REGULASI',
+      pages: Array.from(rancanganPages).sort((a, b) => a - b),
+      cues,
+    };
+  }
+
+  if (draftScore >= 5) {
+    return {
+      lifecycleStatus: 'DOKUMEN_DRAF',
+      isDraftOrNonFinal: true,
+      nonFinalReason:
+        'Dokumen terdeteksi sebagai DRAF / kerangka kerja (non-final). Referensi SK di dalamnya bersifat rujukan audit/perbandingan dan tidak boleh otomatis masuk Master CP.',
+      preferredDocType: 'DRAF_DOKUMEN',
+      pages: Array.from(new Set([...draftPages, ...auditPages, ...matriksPages])).sort(
+        (a, b) => a - b
+      ),
+      cues,
+    };
+  }
+
+  if (auditScore >= 5 && auditScore >= matriksScore) {
+    return {
+      lifecycleStatus: 'AUDIT_PERUBAHAN',
+      isDraftOrNonFinal: true,
+      nonFinalReason:
+        'Dokumen terdeteksi sebagai Audit / Log Perubahan regulasi (non-final). Digunakan untuk penelusuran audit, bukan impor CP resmi.',
+      preferredDocType: 'AUDIT_PERUBAHAN',
+      pages: Array.from(auditPages).sort((a, b) => a - b),
+      cues,
+    };
+  }
+
+  if (matriksScore >= 5) {
+    return {
+      lifecycleStatus: 'MATRIKS_PERUBAHAN',
+      isDraftOrNonFinal: true,
+      nonFinalReason:
+        'Dokumen terdeteksi sebagai Matriks Perubahan regulasi (non-final) dan tidak diimpor otomatis ke Master CP.',
+      preferredDocType: 'MATRIKS_PERUBAHAN',
+      pages: Array.from(matriksPages).sort((a, b) => a - b),
+      cues,
+    };
+  }
+
+  if (officialDecreeScore >= 5) {
+    return {
+      lifecycleStatus: 'KEPUTUSAN_RESMI',
+      isDraftOrNonFinal: false,
+      pages: Array.from(officialPages).sort((a, b) => a - b),
+      cues: ['Batang Tubuh Keputusan Resmi'],
+    };
+  }
+
+  return {
+    lifecycleStatus: 'PANDUAN_PENDUKUNG',
+    isDraftOrNonFinal: false,
+    pages: [1],
+    cues,
+  };
+}
+
+function detectDocumentType(
+  pages: ExtractedPageContent[],
+  lifecycle: LifecycleDetectionResult
+): {
   docType: CurriculumDocumentType | '';
   pages: number[];
   status: MetadataFieldStatus;
@@ -520,9 +933,24 @@ function detectDocumentType(pages: ExtractedPageContent[]): {
     };
   }
 
+  // Status DRAF / RANCANGAN / MATRIKS / AUDIT telah dideteksi sebelum penetapan kategori final:
+  // Jangan biarkan kemunculan frasa "Capaian Pembelajaran" atau sitiran "SK 046/H/KR/2025" mengklasifikasikannya sebagai KEPUTUSAN_CP resmi!
+  if (lifecycle.isDraftOrNonFinal && lifecycle.preferredDocType) {
+    return {
+      docType: lifecycle.preferredDocType,
+      pages: lifecycle.pages.length > 0 ? lifecycle.pages : [1],
+      status: 'TERDETEKSI',
+      evidence: lifecycle.cues.slice(0, 4).join(', '),
+    };
+  }
+
   const scores: Record<CurriculumDocumentType, { score: number; pages: Set<number>; cues: string[] }> = {
     KEPUTUSAN_CP: { score: 0, pages: new Set(), cues: [] },
     KEPUTUSAN_KURIKULUM: { score: 0, pages: new Set(), cues: [] },
+    DRAF_DOKUMEN: { score: 0, pages: new Set(), cues: [] },
+    RANCANGAN_REGULASI: { score: 0, pages: new Set(), cues: [] },
+    MATRIKS_PERUBAHAN: { score: 0, pages: new Set(), cues: [] },
+    AUDIT_PERUBAHAN: { score: 0, pages: new Set(), cues: [] },
     STRUKTUR_KURIKULUM: { score: 0, pages: new Set(), cues: [] },
     PANDUAN_PEMBELAJARAN: { score: 0, pages: new Set(), cues: [] },
     PANDUAN_ASESMEN: { score: 0, pages: new Set(), cues: [] },
@@ -1164,17 +1592,29 @@ function matchCurriculumsFromService(params: {
 /**
  * Validasi 2 (Terpisah dari Curriculum Matching):
  * Memeriksa apakah file yang diunggah benar-benar memuat konten CP aktual
- * untuk jenjang instalasi TAMS yang terkunci.
+ * untuk jenjang instalasi TAMS yang terkunci serta bukan dokumen draf/non-final.
  */
 function evaluateCpContentAvailability(params: {
   installationLevel: InstitutionLevel;
   detectedCpLevels: InstitutionLevel[];
   declaredLevels: InstitutionLevel[];
   levelPageRanges: Partial<Record<InstitutionLevel, number[]>>;
+  isDraftOrNonFinal: boolean;
+  lifecycleStatus: DocumentLifecycleStatus;
+  nonFinalReason?: string;
 }): {
   status: CpContentAvailabilityStatus;
   note: string;
 } {
+  if (params.isDraftOrNonFinal) {
+    return {
+      status: 'NO_CP_CONTENT_FOR_INSTALLATION_LEVEL',
+      note:
+        params.nonFinalReason ??
+        `Status dokumen ${params.lifecycleStatus} (non-final): tidak boleh diperlakukan sebagai sumber CP resmi atau diimpor otomatis ke Master CP (${params.installationLevel}).`,
+    };
+  }
+
   if (params.detectedCpLevels.includes(params.installationLevel)) {
     const pages = params.levelPageRanges[params.installationLevel] ?? [];
     const multiNote =
@@ -1222,14 +1662,29 @@ export function detectDocumentMetadata(
         )
       : null;
 
-  const titleRes = detectDocumentTitle(pages);
+  // Tahap 1: Deteksi status DRAF / RANCANGAN / MATRIKS / AUDIT sebelum menetapkan kategori final
+  const lifecycle = detectDocumentLifecycle(pages, originalFilename);
+  const titleRes = detectDocumentTitle(pages, originalFilename);
   const regNumRes = detectRegulationNumbers(pages);
+
+  // Untuk dokumen draf/audit yang merujuk banyak SK tanpa penetapan resmi sendiri,
+  // tampilkan referensi SK di daftar kandidat tanpa otomatis menobatkan sebagai nomor SK resmi dokumen.
+  const hasOwnDecreeHeader =
+    !lifecycle.isDraftOrNonFinal &&
+    regNumRes.candidates.some((c) => c.isHeaderContext);
+  const effectivePrimaryRegNumber =
+    lifecycle.isDraftOrNonFinal &&
+    !hasOwnDecreeHeader &&
+    regNumRes.candidates.length > 1
+      ? ''
+      : regNumRes.primary;
+
   const regYearRes = detectRegulationYears(
     pages,
-    regNumRes.primary,
+    effectivePrimaryRegNumber,
     regNumRes.candidates
   );
-  const docTypeRes = detectDocumentType(pages);
+  const docTypeRes = detectDocumentType(pages, lifecycle);
   const versionRes = detectExplicitCurriculumVersion(pages);
   const levelRes = detectEducationLevels(pages);
 
@@ -1245,22 +1700,32 @@ export function detectDocumentMetadata(
     regulationYear: regYearRes.primaryYear,
   });
 
-  // Validasi 2 (Terpisah): CP Content Availability untuk jenjang instalasi TAMS
+  // Validasi 2 (Terpisah): CP Content Availability untuk jenjang instalasi TAMS (termasuk blokir draf/non-final)
   const cpAvailabilityRes = evaluateCpContentAvailability({
     installationLevel,
     detectedCpLevels: levelRes.detectedCpLevels,
     declaredLevels: levelRes.declaredLevels,
     levelPageRanges: levelRes.levelPageRanges,
+    isDraftOrNonFinal: lifecycle.isDraftOrNonFinal,
+    lifecycleStatus: lifecycle.lifecycleStatus,
+    nonFinalReason: lifecycle.nonFinalReason,
   });
 
   const conflicts: string[] = [...regYearRes.conflictNotes];
 
+  if (lifecycle.isDraftOrNonFinal && lifecycle.nonFinalReason) {
+    conflicts.push(lifecycle.nonFinalReason);
+  }
+
   if (regNumRes.candidates.length > 1) {
+    const regPrefix = lifecycle.isDraftOrNonFinal
+      ? 'Ditemukan beberapa referensi regulasi terpisah dalam dokumen draf/audit'
+      : `Ditemukan ${regNumRes.candidates.length} nomor regulasi berbeda`;
     conflicts.push(
-      `Ditemukan ${regNumRes.candidates.length} nomor regulasi berbeda (${regNumRes.candidates
-        .slice(0, 4)
-        .map((r) => `${r.value} [Hal. ${r.pages.join(',')}]`)
-        .join('; ')}). Pastikan nomor utama sudah tepat.`
+      `${regPrefix} (${regNumRes.candidates
+        .slice(0, 6)
+        .map((r) => `${r.value} [${formatPageRangeLabel(r.pages)}]`)
+        .join('; ')}).`
     );
   }
 
@@ -1278,6 +1743,7 @@ export function detectDocumentMetadata(
 
   // Cek perbedaan cakupan regulasi vs konten CP aktual vs instalasi
   if (
+    !lifecycle.isDraftOrNonFinal &&
     levelRes.declaredLevels.length > levelRes.detectedCpLevels.length &&
     levelRes.detectedCpLevels.length > 0
   ) {
@@ -1286,7 +1752,10 @@ export function detectDocumentMetadata(
     );
   }
 
-  if (cpAvailabilityRes.status === 'NO_CP_CONTENT_FOR_INSTALLATION_LEVEL') {
+  if (
+    !lifecycle.isDraftOrNonFinal &&
+    cpAvailabilityRes.status === 'NO_CP_CONTENT_FOR_INSTALLATION_LEVEL'
+  ) {
     conflicts.push(cpAvailabilityRes.note);
   }
 
@@ -1305,16 +1774,19 @@ export function detectDocumentMetadata(
       ? 'PERLU_KONFIRMASI'
       : 'TERDETEKSI';
 
-  const regNumStatus: MetadataFieldStatus = !regNumRes.primary
-    ? 'BELUM_DITEMUKAN'
-    : regNumRes.candidates.length > 1 ||
-        hasLowOcrOn(regNumRes.candidates[0]?.pages ?? [])
-      ? 'PERLU_KONFIRMASI'
-      : 'TERDETEKSI';
+  const regNumStatus: MetadataFieldStatus =
+    regNumRes.candidates.length === 0
+      ? 'BELUM_DITEMUKAN'
+      : lifecycle.isDraftOrNonFinal ||
+          regNumRes.candidates.length > 1 ||
+          hasLowOcrOn(regNumRes.candidates[0]?.pages ?? [])
+        ? 'PERLU_KONFIRMASI'
+        : 'TERDETEKSI';
 
   const regYearStatus: MetadataFieldStatus = !regYearRes.primaryYear
     ? 'BELUM_DITEMUKAN'
     : regYearRes.hasConflict ||
+        lifecycle.isDraftOrNonFinal ||
         hasLowOcrOn(regYearRes.candidates[0]?.pages ?? [])
       ? 'PERLU_KONFIRMASI'
       : 'TERDETEKSI';
@@ -1335,6 +1807,7 @@ export function detectDocumentMetadata(
     levelRes.detectedCpLevels.length === 0
       ? 'BELUM_DITEMUKAN'
       : cpAvailabilityRes.status === 'NO_CP_CONTENT_FOR_INSTALLATION_LEVEL' ||
+          lifecycle.isDraftOrNonFinal ||
           (levelRes.declaredLevels.length > levelRes.detectedCpLevels.length &&
             levelRes.detectedCpLevels.length > 0) ||
           hasLowOcrOn(levelRes.cpPages)
@@ -1342,11 +1815,16 @@ export function detectDocumentMetadata(
         : 'TERDETEKSI';
 
   const cpAvailabilitySourceStatus: MetadataFieldStatus =
+    !lifecycle.isDraftOrNonFinal &&
     cpAvailabilityRes.status === 'CP_CONTENT_AVAILABLE'
       ? hasLowOcrOn(levelRes.levelPageRanges[installationLevel] ?? [])
         ? 'PERLU_KONFIRMASI'
         : 'TERDETEKSI'
       : 'PERLU_KONFIRMASI';
+
+  const effectiveMatchedCurriculumId = lifecycle.isDraftOrNonFinal
+    ? ''
+    : curriculumMatchRes.matchedCurriculumId;
 
   const sources: MetadataDetectionSourceItem[] = [
     {
@@ -1359,19 +1837,35 @@ export function detectDocumentMetadata(
       evidenceSnippet: titleRes.snippet || undefined,
     },
     {
+      fieldKey: 'documentLifecycle',
+      fieldLabel: 'Status Klasifikasi',
+      detectedValue: `${lifecycle.lifecycleStatus}${lifecycle.isDraftOrNonFinal ? ' (NON-FINAL / DIBLOKIR IMPOR MASTER CP)' : ''}`,
+      status: lifecycle.isDraftOrNonFinal ? 'PERLU_KONFIRMASI' : 'TERDETEKSI',
+      sourceLabel: formatPageRangeLabel(lifecycle.pages),
+      sourcePages: lifecycle.pages,
+      evidenceSnippet: lifecycle.cues.join(', ') || undefined,
+      note: lifecycle.nonFinalReason,
+    },
+    {
       fieldKey: 'regulationNumber',
       fieldLabel: 'Nomor Regulasi / SK',
-      detectedValue:
-        regNumRes.primary || 'Tidak tercantum nomor regulasi pada dokumen',
+      detectedValue: effectivePrimaryRegNumber
+        ? effectivePrimaryRegNumber
+        : regNumRes.candidates.length > 0
+          ? `Referensi dalam dokumen: ${regNumRes.candidates.map((c) => c.value).join(', ')}`
+          : 'Tidak tercantum nomor regulasi pada dokumen',
       status: regNumStatus,
-      sourceLabel: formatPageRangeLabel(regNumRes.candidates[0]?.pages ?? []),
-      sourcePages: regNumRes.candidates[0]?.pages ?? [],
+      sourceLabel: formatPageRangeLabel(
+        regNumRes.candidates.flatMap((c) => c.pages)
+      ),
+      sourcePages: Array.from(
+        new Set(regNumRes.candidates.flatMap((c) => c.pages))
+      ).sort((a, b) => a - b),
       note:
         regNumRes.candidates.length > 1
-          ? `Kandidat lain: ${regNumRes.candidates
-              .slice(1)
-              .map((c) => c.value)
-              .join(', ')}`
+          ? `Referensi terpisah: ${regNumRes.candidates
+              .map((c) => `${c.value} (${formatPageRangeLabel(c.pages)})`)
+              .join('; ')}`
           : undefined,
     },
     {
@@ -1408,11 +1902,14 @@ export function detectDocumentMetadata(
     {
       fieldKey: 'targetCurriculumId',
       fieldLabel: 'Kurikulum Target TAMS (Matching)',
-      detectedValue:
-        curriculumMatchRes.candidates.find(
-          (c) => c.curriculumId === curriculumMatchRes.matchedCurriculumId
-        )?.code ?? 'Belum ada kecocokan pasti',
-      status: curriculumMatchRes.status,
+      detectedValue: lifecycle.isDraftOrNonFinal
+        ? 'Tidak dipetakan otomatis (dokumen draf/non-final)'
+        : curriculumMatchRes.candidates.find(
+            (c) => c.curriculumId === curriculumMatchRes.matchedCurriculumId
+          )?.code ?? 'Belum ada kecocokan pasti',
+      status: lifecycle.isDraftOrNonFinal
+        ? 'PERLU_KONFIRMASI'
+        : curriculumMatchRes.status,
       sourceLabel:
         curriculumMatchRes.candidates.length > 0
           ? 'CurriculumService + Cakupan Regulasi'
@@ -1423,7 +1920,9 @@ export function detectDocumentMetadata(
           : levelRes.cpPages.length > 0
             ? levelRes.cpPages
             : [1],
-      note: curriculumMatchRes.note,
+      note: lifecycle.isDraftOrNonFinal
+        ? 'Dokumen draf/audit tidak dipetakan sebagai sumber impor otomatis ke kurikulum target.'
+        : curriculumMatchRes.note,
     },
     {
       fieldKey: 'educationLevels',
@@ -1448,14 +1947,16 @@ export function detectDocumentMetadata(
       detectedValue: cpAvailabilityRes.status,
       status: cpAvailabilitySourceStatus,
       sourceLabel:
+        !lifecycle.isDraftOrNonFinal &&
         cpAvailabilityRes.status === 'CP_CONTENT_AVAILABLE'
           ? formatPageRangeLabel(
               levelRes.levelPageRanges[installationLevel] ?? []
             )
           : levelRes.cpPages.length > 0
             ? formatPageRangeLabel(levelRes.cpPages)
-            : 'Tidak ditemukan di dokumen',
+            : 'Tidak tersedia untuk impor CP',
       sourcePages:
+        !lifecycle.isDraftOrNonFinal &&
         cpAvailabilityRes.status === 'CP_CONTENT_AVAILABLE'
           ? levelRes.levelPageRanges[installationLevel] ?? []
           : levelRes.cpPages,
@@ -1473,7 +1974,9 @@ export function detectDocumentMetadata(
     regYearStatus,
     docTypeStatus,
     versionStatus,
-    curriculumMatchRes.status,
+    lifecycle.isDraftOrNonFinal
+      ? 'PERLU_KONFIRMASI'
+      : curriculumMatchRes.status,
     levelStatus,
   ].filter(
     (st) => st === 'TERDETEKSI' || st === 'HASIL_PENCOCOKAN'
@@ -1486,6 +1989,7 @@ export function detectDocumentMetadata(
       : baseConfidence;
 
   const needsReview =
+    lifecycle.isDraftOrNonFinal ||
     conflicts.length > 0 ||
     [
       titleStatus,
@@ -1502,7 +2006,16 @@ export function detectDocumentMetadata(
     : 'OTOMATIS_LENGKAP';
 
   const summaryParts: string[] = [];
-  if (regNumRes.primary) summaryParts.push(`Regulasi ${regNumRes.primary}`);
+  if (lifecycle.isDraftOrNonFinal) {
+    summaryParts.push(`Status: ${lifecycle.lifecycleStatus} (Non-Final)`);
+  }
+  if (effectivePrimaryRegNumber) {
+    summaryParts.push(`Regulasi ${effectivePrimaryRegNumber}`);
+  } else if (regNumRes.candidates.length > 0) {
+    summaryParts.push(
+      `Referensi: ${regNumRes.candidates.map((c) => c.value).join(', ')}`
+    );
+  }
   if (levelRes.detectedCpLevels.length > 0) {
     summaryParts.push(
       `Konten CP aktual: ${levelRes.detectedCpLevels.join(', ')}`
@@ -1513,7 +2026,10 @@ export function detectDocumentMetadata(
       `Cakupan regulasi: ${levelRes.declaredLevels.join(', ')}`
     );
   }
-  if (cpAvailabilityRes.status === 'NO_CP_CONTENT_FOR_INSTALLATION_LEVEL') {
+  if (
+    !lifecycle.isDraftOrNonFinal &&
+    cpAvailabilityRes.status === 'NO_CP_CONTENT_FOR_INSTALLATION_LEVEL'
+  ) {
     summaryParts.push('Referensi regulasi (tanpa CP instalasi)');
   }
   if (pages.length > 0) summaryParts.push(`${pages.length} halaman`);
@@ -1521,7 +2037,7 @@ export function detectDocumentMetadata(
   return {
     documentTitle: titleRes.title,
     originalFilename,
-    regulationNumber: regNumRes.primary,
+    regulationNumber: effectivePrimaryRegNumber,
     regulationNumberCandidates: regNumRes.candidates.map(({ value, pages: p }) => ({
       value,
       pages: p,
@@ -1529,6 +2045,9 @@ export function detectDocumentMetadata(
     regulationYear: regYearRes.primaryYear,
     regulationYearCandidates: regYearRes.candidates,
     documentType: docTypeRes.docType,
+    documentLifecycleStatus: lifecycle.lifecycleStatus,
+    isDraftOrNonFinal: lifecycle.isDraftOrNonFinal,
+    nonFinalReason: lifecycle.nonFinalReason,
     curriculumVersion: versionRes.version,
     declaredEducationLevels: levelRes.declaredLevels,
     detectedCpEducationLevels: levelRes.detectedCpLevels,
@@ -1537,9 +2056,11 @@ export function detectDocumentMetadata(
     installationEducationLevel: installationLevel,
     cpContentAvailabilityStatus: cpAvailabilityRes.status,
     cpContentAvailabilityNote: cpAvailabilityRes.note,
-    matchedCurriculumId: curriculumMatchRes.matchedCurriculumId,
+    matchedCurriculumId: effectiveMatchedCurriculumId,
     curriculumCandidates: curriculumMatchRes.candidates,
-    curriculumMatchNote: curriculumMatchRes.note,
+    curriculumMatchNote: lifecycle.isDraftOrNonFinal
+      ? 'Dokumen draf/non-final tidak dihubungkan otomatis sebagai sumber Master CP kurikulum.'
+      : curriculumMatchRes.note,
     sourcePages: allSourcePages.length > 0 ? allSourcePages : [1],
     extractionMethod,
     detectionConfidence,
@@ -1550,7 +2071,9 @@ export function detectDocumentMetadata(
       regulationYear: regYearStatus,
       documentType: docTypeStatus,
       curriculumVersion: versionStatus,
-      targetCurriculumId: curriculumMatchRes.status,
+      targetCurriculumId: lifecycle.isDraftOrNonFinal
+        ? 'PERLU_KONFIRMASI'
+        : curriculumMatchRes.status,
       educationLevels: levelStatus,
     },
     sources,

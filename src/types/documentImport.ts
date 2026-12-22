@@ -14,6 +14,10 @@ export type DocumentProcessingStatus =
 export type CurriculumDocumentType =
   | 'KEPUTUSAN_CP'
   | 'KEPUTUSAN_KURIKULUM'
+  | 'DRAF_DOKUMEN'
+  | 'RANCANGAN_REGULASI'
+  | 'MATRIKS_PERUBAHAN'
+  | 'AUDIT_PERUBAHAN'
   | 'STRUKTUR_KURIKULUM'
   | 'PANDUAN_PEMBELAJARAN'
   | 'PANDUAN_ASESMEN'
@@ -21,6 +25,14 @@ export type CurriculumDocumentType =
   | 'STANDAR_KOMPETENSI'
   | 'SILABUS_INSTANSI'
   | 'LAINNYA';
+
+export type DocumentLifecycleStatus =
+  | 'KEPUTUSAN_RESMI'
+  | 'DOKUMEN_DRAF'
+  | 'RANCANGAN_REGULASI'
+  | 'MATRIKS_PERUBAHAN'
+  | 'AUDIT_PERUBAHAN'
+  | 'PANDUAN_PENDUKUNG';
 
 export type ExtractionMethod =
   | 'PDF_TEXT_LAYER'
@@ -50,6 +62,7 @@ export interface MetadataDetectionSourceItem {
     | 'regulationNumber'
     | 'regulationYear'
     | 'documentType'
+    | 'documentLifecycle'
     | 'curriculumVersion'
     | 'targetCurriculumId'
     | 'educationLevels'
@@ -86,6 +99,9 @@ export interface DocumentMetadataDetectionResult {
     pages: number[];
   }>;
   documentType: CurriculumDocumentType | '';
+  documentLifecycleStatus: DocumentLifecycleStatus;
+  isDraftOrNonFinal: boolean;
+  nonFinalReason?: string;
   curriculumVersion: string;
   declaredEducationLevels: InstitutionLevel[];
   detectedCpEducationLevels: InstitutionLevel[];
@@ -229,6 +245,9 @@ export interface CurriculumDocumentRecord {
   processedLevel: InstitutionLevel;
   skippedOtherLevelCount: number;
   documentType: CurriculumDocumentType;
+  documentLifecycleStatus?: DocumentLifecycleStatus;
+  isDraftOrNonFinal?: boolean;
+  nonFinalReason?: string;
   curriculumVersion: string;
   targetCurriculumId: string;
   matchedCurriculumId?: string;
@@ -267,6 +286,9 @@ export interface OcrProgressUpdate {
   totalPages: number;
   percent: number;
   stage: string;
+  phase?: 'PDF_PARSE' | 'PDF_OCR' | 'DOCX_PARSE';
+  batchIndex?: number;
+  totalBatches?: number;
 }
 
 export type DocumentUploadValidationErrors = Partial<

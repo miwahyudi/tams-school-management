@@ -88,7 +88,13 @@ export function ModuleRouter({
         />
       );
     case 'atp':
-      return <AtpModule onNavigate={onNavigate} />;
+      return (
+        <AtpModule
+          currentProfile={currentProfile}
+          onNavigate={onNavigate}
+          navIntent={activeIntent}
+        />
+      );
     case 'assessment':
       return <AssessmentModule />;
     case 'grade-processing':

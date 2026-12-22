@@ -124,6 +124,7 @@ export function CurriculumDocumentsSection({
     null
   );
   const [pageDrafts, setPageDrafts] = useState<Record<string, string>>({});
+  const [readerWindowStart, setReaderWindowStart] = useState(0);
   const [mappingEdits, setMappingEdits] = useState<
     Record<
       string,
@@ -146,6 +147,10 @@ export function CurriculumDocumentsSection({
   }, [initialDocumentId]);
 
   useEffect(() => {
+    setReaderWindowStart(0);
+  }, [selectedDocId]);
+
+  useEffect(() => {
     if (openUploadTrigger && openUploadTrigger > 0) {
       setUploadModalOpen(true);
     }
@@ -155,6 +160,14 @@ export function CurriculumDocumentsSection({
     docState.documents.find((d) => d.id === selectedDocId) ??
     docState.documents[0] ??
     null;
+
+  const READER_PAGE_WINDOW = 20;
+  const readerPages = selectedDoc
+    ? selectedDoc.pages.slice(
+        readerWindowStart,
+        readerWindowStart + READER_PAGE_WINDOW
+      )
+    : [];
 
   const selectedDocCandidates = selectedDoc
     ? docState.candidates.filter((c) => c.sourceDocumentId === selectedDoc.id)
@@ -299,9 +312,15 @@ export function CurriculumDocumentsSection({
           <div className="flex items-center gap-1 flex-wrap">
             <Badge variant="neutral">{row.fileFormat}</Badge>
             <Badge variant="info">Instalasi: {row.processedLevel}</Badge>
-            {row.cpContentAvailabilityStatus ===
-              'NO_CP_CONTENT_FOR_INSTALLATION_LEVEL' && (
-              <Badge variant="warning">Referensi Regulasi</Badge>
+            {row.isDraftOrNonFinal ? (
+              <Badge variant="warning">
+                {row.documentLifecycleStatus ?? 'DRAF / NON-FINAL'}
+              </Badge>
+            ) : (
+              row.cpContentAvailabilityStatus ===
+                'NO_CP_CONTENT_FOR_INSTALLATION_LEVEL' && (
+                <Badge variant="warning">Referensi Regulasi</Badge>
+              )
             )}
           </div>
           {row.declaredEducationLevels &&
@@ -350,12 +369,16 @@ export function CurriculumDocumentsSection({
             <Badge variant={docStatusVariant(row.status)}>
               {DOCUMENT_STATUS_LABELS[row.status]}
             </Badge>
-            {row.cpContentAvailabilityStatus ===
-              'NO_CP_CONTENT_FOR_INSTALLATION_LEVEL' && (
-              <Badge variant="warning">
-                NO_CP_CONTENT_FOR_INSTALLATION_LEVEL
-              </Badge>
+            {row.isDraftOrNonFinal && (
+              <Badge variant="warning">Diblokir Impor Master CP</Badge>
             )}
+            {!row.isDraftOrNonFinal &&
+              row.cpContentAvailabilityStatus ===
+                'NO_CP_CONTENT_FOR_INSTALLATION_LEVEL' && (
+                <Badge variant="warning">
+                  NO_CP_CONTENT_FOR_INSTALLATION_LEVEL
+                </Badge>
+              )}
           </div>
           {row.archived && <Badge variant="neutral">Arsip</Badge>}
         </div>
@@ -416,7 +439,7 @@ export function CurriculumDocumentsSection({
         title={`Alur Dokumen Resmi Kurikulum (Jenjang Terkunci: ${lockedLevel})`}
       >
         Unggah dokumen kurikulum resmi (PDF digital, PDF scan dengan OCR lokal
-        Tesseract.js, atau DOCX maks. 10 MB) ke <strong>Pustaka Dokumen</strong>
+        Tesseract.js, atau DOCX maks. 20 MiB) ke <strong>Pustaka Dokumen</strong>
         , periksa teks pada <strong>Document Reader</strong>, lalu jalankan{' '}
         <strong>Ekstraksi & Pemetaan CP</strong>. Setelah dipetakan, kandidat
         CP diteruskan ke <strong>Modul CP</strong> untuk tahap{' '}
@@ -576,16 +599,27 @@ export function CurriculumDocumentsSection({
                 </div>
               )}
 
-            {selectedDoc.cpContentAvailabilityStatus ===
-              'NO_CP_CONTENT_FOR_INSTALLATION_LEVEL' && (
+            {selectedDoc.isDraftOrNonFinal && (
               <Alert
                 variant="warning"
-                title="NO_CP_CONTENT_FOR_INSTALLATION_LEVEL · Tersimpan sebagai Referensi Regulasi"
+                title={`Dokumen Non-Final (${selectedDoc.documentLifecycleStatus ?? selectedDoc.documentType}) · Tidak Masuk Master CP`}
               >
-                {selectedDoc.cpContentAvailabilityNote ||
-                  `Konten CP aktual untuk jenjang instalasi ${lockedLevel} tidak ditemukan dalam dokumen ini. Dokumen disimpan sebagai referensi regulasi, dan CP ${lockedLevel} tidak diekstrak maupun diimpor.`}
+                {selectedDoc.nonFinalReason ||
+                  'Dokumen ini berstatus draf/rancangan/matriks/audit perubahan sehingga hanya disimpan sebagai arsip rujukan dan diblokir untuk impor otomatis ke Master CP.'}
               </Alert>
             )}
+
+            {!selectedDoc.isDraftOrNonFinal &&
+              selectedDoc.cpContentAvailabilityStatus ===
+                'NO_CP_CONTENT_FOR_INSTALLATION_LEVEL' && (
+                <Alert
+                  variant="warning"
+                  title="NO_CP_CONTENT_FOR_INSTALLATION_LEVEL · Tersimpan sebagai Referensi Regulasi"
+                >
+                  {selectedDoc.cpContentAvailabilityNote ||
+                    `Konten CP aktual untuk jenjang instalasi ${lockedLevel} tidak ditemukan dalam dokumen ini. Dokumen disimpan sebagai referensi regulasi, dan CP ${lockedLevel} tidak diekstrak maupun diimpor.`}
+                </Alert>
+              )}
 
             {selectedDoc.errorMessage && (
               <Alert variant="danger" title="Kesalahan Pembacaan Dokumen">
@@ -640,65 +674,119 @@ export function CurriculumDocumentsSection({
             )}
 
             {selectedDoc.pages.length > 0 ? (
-              <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
-                {selectedDoc.pages.map((pg) => {
-                  const pageKey = `${selectedDoc.id}:${pg.pageNumber}`;
-                  const currentText =
-                    pageDrafts[pageKey] ?? pg.correctedText ?? pg.text;
-                  return (
-                    <div
-                      key={pg.pageNumber}
-                      className="rounded-md border border-slate-200 bg-slate-50/50 p-3 space-y-2"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <FileText className="w-3.5 h-3.5 text-[#1E3A8A]" />
-                          <Badge variant="neutral">
-                            Halaman {pg.pageNumber}
-                          </Badge>
-                          <Badge
-                            variant={pg.hasTextLayer ? 'success' : 'warning'}
-                          >
-                            {pg.hasTextLayer
-                              ? 'Lapisan Teks Digital'
-                              : pg.ocrApplied
-                                ? `OCR (${pg.ocrConfidence ?? 0}%)`
-                                : 'Tanpa Lapisan Teks (Scan)'}
-                          </Badge>
-                          {pg.tableRows.length > 0 && (
-                            <Badge variant="info">
-                              {pg.tableRows.length} baris tabel
-                            </Badge>
-                          )}
-                        </div>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          onClick={() =>
-                            handleSavePageCorrection(
-                              selectedDoc.id,
-                              pg.pageNumber
-                            )
-                          }
-                        >
-                          Simpan Koreksi Hal. {pg.pageNumber}
-                        </Button>
-                      </div>
-                      <Textarea
-                        aria-label={`Teks halaman ${pg.pageNumber}`}
-                        rows={3}
-                        value={currentText}
-                        placeholder="Belum ada teks pada halaman ini. Jalankan OCR lokal atau ketik koreksi teks dokumen di sini..."
-                        onChange={(e) =>
-                          setPageDrafts((prev) => ({
-                            ...prev,
-                            [pageKey]: e.target.value,
-                          }))
+              <div className="space-y-2.5">
+                {selectedDoc.pages.length > READER_PAGE_WINDOW && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-xs">
+                    <span className="text-slate-700">
+                      Menampilkan halaman{' '}
+                      <strong>
+                        {readerWindowStart + 1}–
+                        {Math.min(
+                          selectedDoc.pages.length,
+                          readerWindowStart + READER_PAGE_WINDOW
+                        )}
+                      </strong>{' '}
+                      dari{' '}
+                      <strong>{formatNumberID(selectedDoc.pages.length)}</strong>{' '}
+                      halaman (paginasi aktif untuk membatasi memori browser)
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={readerWindowStart === 0}
+                        onClick={() =>
+                          setReaderWindowStart((prev) =>
+                            Math.max(0, prev - READER_PAGE_WINDOW)
+                          )
                         }
-                      />
+                      >
+                        Sebelumnya
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={
+                          readerWindowStart + READER_PAGE_WINDOW >=
+                          selectedDoc.pages.length
+                        }
+                        onClick={() =>
+                          setReaderWindowStart((prev) =>
+                            Math.min(
+                              Math.max(
+                                0,
+                                selectedDoc.pages.length - READER_PAGE_WINDOW
+                              ),
+                              prev + READER_PAGE_WINDOW
+                            )
+                          )
+                        }
+                      >
+                        Berikutnya
+                      </Button>
                     </div>
-                  );
-                })}
+                  </div>
+                )}
+                <div className="space-y-2.5 max-h-80 overflow-y-auto pr-1">
+                  {readerPages.map((pg) => {
+                    const pageKey = `${selectedDoc.id}:${pg.pageNumber}`;
+                    const currentText =
+                      pageDrafts[pageKey] ?? pg.correctedText ?? pg.text;
+                    return (
+                      <div
+                        key={pg.pageNumber}
+                        className="rounded-md border border-slate-200 bg-slate-50/50 p-3 space-y-2"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <FileText className="w-3.5 h-3.5 text-[#1E3A8A]" />
+                            <Badge variant="neutral">
+                              Halaman {pg.pageNumber}
+                            </Badge>
+                            <Badge
+                              variant={pg.hasTextLayer ? 'success' : 'warning'}
+                            >
+                              {pg.hasTextLayer
+                                ? 'Lapisan Teks Digital'
+                                : pg.ocrApplied
+                                  ? `OCR (${pg.ocrConfidence ?? 0}%)`
+                                  : 'Tanpa Lapisan Teks (Scan)'}
+                            </Badge>
+                            {pg.tableRows.length > 0 && (
+                              <Badge variant="info">
+                                {pg.tableRows.length} baris tabel
+                              </Badge>
+                            )}
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() =>
+                              handleSavePageCorrection(
+                                selectedDoc.id,
+                                pg.pageNumber
+                              )
+                            }
+                          >
+                            Simpan Koreksi Hal. {pg.pageNumber}
+                          </Button>
+                        </div>
+                        <Textarea
+                          aria-label={`Teks halaman ${pg.pageNumber}`}
+                          rows={3}
+                          value={currentText}
+                          placeholder="Belum ada teks pada halaman ini. Jalankan OCR lokal atau ketik koreksi teks dokumen di sini..."
+                          onChange={(e) =>
+                            setPageDrafts((prev) => ({
+                              ...prev,
+                              [pageKey]: e.target.value,
+                            }))
+                          }
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             ) : (
               <EmptyState
@@ -735,17 +823,28 @@ export function CurriculumDocumentsSection({
           }
         >
           <div className="space-y-4">
-            {selectedDoc.cpContentAvailabilityStatus ===
-              'NO_CP_CONTENT_FOR_INSTALLATION_LEVEL' && (
+            {selectedDoc.isDraftOrNonFinal && (
               <Alert
                 variant="warning"
-                title={`Status: NO_CP_CONTENT_FOR_INSTALLATION_LEVEL (Jenjang ${lockedLevel})`}
+                title={`Ekstraksi Master CP Diblokir (${selectedDoc.documentLifecycleStatus ?? selectedDoc.documentType})`}
               >
-                Konten CP aktual jenjang <strong>{lockedLevel}</strong> tidak
-                ditemukan pada dokumen ini. Dokumen dipertahankan sebagai
-                referensi regulasi dan impor CP {lockedLevel} dinonaktifkan.
+                {selectedDoc.nonFinalReason ||
+                  'Dokumen berstatus Draf / Rancangan / Matriks / Audit Perubahan tidak otomatis masuk ke kandidat Master CP.'}
               </Alert>
             )}
+
+            {!selectedDoc.isDraftOrNonFinal &&
+              selectedDoc.cpContentAvailabilityStatus ===
+                'NO_CP_CONTENT_FOR_INSTALLATION_LEVEL' && (
+                <Alert
+                  variant="warning"
+                  title={`Status: NO_CP_CONTENT_FOR_INSTALLATION_LEVEL (Jenjang ${lockedLevel})`}
+                >
+                  Konten CP aktual jenjang <strong>{lockedLevel}</strong> tidak
+                  ditemukan pada dokumen ini. Dokumen dipertahankan sebagai
+                  referensi regulasi dan impor CP {lockedLevel} dinonaktifkan.
+                </Alert>
+              )}
 
             {pendingForCpModuleCount > 0 && (
               <Alert
@@ -763,16 +862,20 @@ export function CurriculumDocumentsSection({
             {selectedDocCandidates.length === 0 ? (
               <EmptyState
                 title={
-                  selectedDoc.cpContentAvailabilityStatus ===
-                  'NO_CP_CONTENT_FOR_INSTALLATION_LEVEL'
-                    ? `Tidak ada konten CP ${lockedLevel} pada dokumen ini`
-                    : 'Belum ada kandidat CP terekstrak untuk dokumen ini'
+                  selectedDoc.isDraftOrNonFinal
+                    ? `Dokumen Non-Final (${selectedDoc.documentLifecycleStatus ?? selectedDoc.documentType}) tidak diekstrak ke Master CP`
+                    : selectedDoc.cpContentAvailabilityStatus ===
+                        'NO_CP_CONTENT_FOR_INSTALLATION_LEVEL'
+                      ? `Tidak ada konten CP ${lockedLevel} pada dokumen ini`
+                      : 'Belum ada kandidat CP terekstrak untuk dokumen ini'
                 }
                 description={
-                  selectedDoc.cpContentAvailabilityStatus ===
-                  'NO_CP_CONTENT_FOR_INSTALLATION_LEVEL'
-                    ? `Status: NO_CP_CONTENT_FOR_INSTALLATION_LEVEL. Dokumen tersimpan sebagai referensi regulasi (konten CP terdeteksi: ${selectedDoc.detectedCpEducationLevels?.join(', ') || 'tidak ditemukan'}). CP ${lockedLevel} tidak diekstrak atau diimpor.`
-                    : 'Jika dokumen merupakan PDF hasil scan, jalankan OCR lokal atau simpan koreksi teks pada Document Reader di atas lalu klik Ekstrak Ulang CP.'
+                  selectedDoc.isDraftOrNonFinal
+                    ? 'Dokumen draf/audit/rancangan disimpan terpisah dari regulasi resmi agar tidak otomatis masuk ke Master CP.'
+                    : selectedDoc.cpContentAvailabilityStatus ===
+                        'NO_CP_CONTENT_FOR_INSTALLATION_LEVEL'
+                      ? `Status: NO_CP_CONTENT_FOR_INSTALLATION_LEVEL. Dokumen tersimpan sebagai referensi regulasi (konten CP terdeteksi: ${selectedDoc.detectedCpEducationLevels?.join(', ') || 'tidak ditemukan'}). CP ${lockedLevel} tidak diekstrak atau diimpor.`
+                      : 'Jika dokumen merupakan PDF hasil scan, jalankan OCR lokal atau simpan koreksi teks pada Document Reader di atas lalu klik Ekstrak Ulang CP.'
                 }
               />
             ) : (

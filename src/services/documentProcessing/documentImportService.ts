@@ -36,6 +36,10 @@ import { analyzeDocumentStructure } from './documentStructureAnalyzer';
 export const DOCUMENT_TYPE_LABELS: Record<CurriculumDocumentType, string> = {
   KEPUTUSAN_CP: 'Keputusan Capaian Pembelajaran',
   KEPUTUSAN_KURIKULUM: 'Keputusan Kurikulum',
+  DRAF_DOKUMEN: 'Dokumen Draf (Non-Final)',
+  RANCANGAN_REGULASI: 'Rancangan Regulasi (Non-Final)',
+  MATRIKS_PERUBAHAN: 'Matriks Perubahan Regulasi',
+  AUDIT_PERUBAHAN: 'Audit & Log Perubahan Regulasi',
   STRUKTUR_KURIKULUM: 'Struktur Kurikulum',
   PANDUAN_PEMBELAJARAN: 'Panduan Pembelajaran',
   PANDUAN_ASESMEN: 'Panduan Asesmen',
@@ -44,6 +48,19 @@ export const DOCUMENT_TYPE_LABELS: Record<CurriculumDocumentType, string> = {
   SILABUS_INSTANSI: 'Silabus / Dokumen Instansi',
   LAINNYA: 'Dokumen Regulasi Lainnya',
 };
+
+const NON_FINAL_DOCUMENT_TYPES = new Set<CurriculumDocumentType>([
+  'DRAF_DOKUMEN',
+  'RANCANGAN_REGULASI',
+  'MATRIKS_PERUBAHAN',
+  'AUDIT_PERUBAHAN',
+]);
+
+export function isNonFinalDocumentType(
+  docType?: CurriculumDocumentType | '' | null
+): boolean {
+  return Boolean(docType && NON_FINAL_DOCUMENT_TYPES.has(docType));
+}
 
 export const DOCUMENT_STATUS_LABELS: Record<DocumentProcessingStatus, string> =
   {
@@ -182,13 +199,21 @@ export class DocumentImportService {
       );
     }
 
-    // 2. Validitas sumber dokumen & ketersediaan konten CP jenjang instalasi
+    // 2. Validitas sumber dokumen, status final/draf, & ketersediaan konten CP jenjang instalasi
     const sourceDoc = this.state.documents.find(
       (d) => d.id === candidate.sourceDocumentId
     );
     if (!sourceDoc) {
       issues.push('Referensi dokumen sumber tidak ditemukan.');
     } else {
+      if (
+        sourceDoc.isDraftOrNonFinal ||
+        isNonFinalDocumentType(sourceDoc.documentType)
+      ) {
+        issues.push(
+          `DOKUMEN_NON_FINAL: Dokumen berstatus ${sourceDoc.documentLifecycleStatus ?? sourceDoc.documentType} (Draf/Non-Final) dan dilarang masuk ke Master CP.`
+        );
+      }
       const hasNoInstallationCpContent =
         sourceDoc.cpContentAvailabilityStatus ===
           'NO_CP_CONTENT_FOR_INSTALLATION_LEVEL' ||
@@ -395,14 +420,21 @@ export class DocumentImportService {
   }
 
   /**
-   * Segera baca dokumen lokal & deteksi metadata otomatis saat file dipilih (0 token AI).
-   * Menggunakan DocumentReader yang sudah tersedia tanpa membuat mesin pembaca baru.
+   * Segera baca dokumen lokal (bertahap per batch) & deteksi metadata otomatis saat file dipilih (0 token AI).
+   * OCR hanya dijalankan apabila PDF terbukti tidak memiliki lapisan teks digital.
    */
   async inspectFileAndDetectMetadata(
     file: File,
-    onOcrProgress?: (update: OcrProgressUpdate) => void
+    progressOrOptions?:
+      | ((update: OcrProgressUpdate) => void)
+      | {
+          onProgress?: (update: OcrProgressUpdate) => void;
+          signal?: AbortSignal;
+          batchSize?: number;
+        }
   ): Promise<{
     ok: boolean;
+    aborted?: boolean;
     buffer?: ArrayBuffer;
     fileFormat?: DocumentFormat;
     pageCount: number;
@@ -413,6 +445,32 @@ export class DocumentImportService {
     detection?: DocumentMetadataDetectionResult;
     errorMessage?: string;
   }> {
+    const onProgress =
+      typeof progressOrOptions === 'function'
+        ? progressOrOptions
+        : progressOrOptions?.onProgress;
+    const signal =
+      typeof progressOrOptions === 'function'
+        ? undefined
+        : progressOrOptions?.signal;
+    const batchSize =
+      typeof progressOrOptions === 'function'
+        ? undefined
+        : progressOrOptions?.batchSize;
+
+    if (signal?.aborted) {
+      return {
+        ok: false,
+        aborted: true,
+        pageCount: 0,
+        hasTextLayer: false,
+        ocrRequired: false,
+        ocrLowConfidencePages: [],
+        pages: [],
+        errorMessage: 'Pembacaan dokumen dibatalkan oleh pengguna.',
+      };
+    }
+
     const fileCheck = validateUploadedFile(file);
     if (!fileCheck.ok) {
       return {
@@ -428,7 +486,39 @@ export class DocumentImportService {
 
     try {
       const buffer = await file.arrayBuffer();
-      const readResult = await readDocumentFile(file, buffer);
+      if (signal?.aborted) {
+        return {
+          ok: false,
+          aborted: true,
+          pageCount: 0,
+          hasTextLayer: false,
+          ocrRequired: false,
+          ocrLowConfidencePages: [],
+          pages: [],
+          errorMessage: 'Pembacaan dokumen dibatalkan oleh pengguna.',
+        };
+      }
+
+      const readResult = await readDocumentFile(file, buffer, {
+        onProgress,
+        signal,
+        batchSize,
+      });
+
+      if (readResult.aborted) {
+        return {
+          ok: false,
+          aborted: true,
+          pageCount: 0,
+          hasTextLayer: false,
+          ocrRequired: false,
+          ocrLowConfidencePages: [],
+          pages: [],
+          errorMessage:
+            readResult.errorMessage ?? 'Pembacaan dokumen dibatalkan oleh pengguna.',
+        };
+      }
+
       if (!readResult.ok) {
         return {
           ok: false,
@@ -448,9 +538,27 @@ export class DocumentImportService {
       let extractionMethod: ExtractionMethod =
         readResult.fileFormat === 'DOCX' ? 'DOCX_MAMMOTH' : 'PDF_TEXT_LAYER';
 
-      // Jalankan OCR lokal hanya jika PDF tidak memiliki text layer (scan)
+      // Jalankan OCR lokal HANYA jika PDF tidak memiliki text layer (scan)
       if (readResult.ocrRequired) {
-        const ocrRes = await runLocalOcrOnPdfBuffer(buffer, onOcrProgress);
+        const ocrRes = await runLocalOcrOnPdfBuffer(buffer, {
+          onProgress,
+          signal,
+        });
+        if (ocrRes.aborted) {
+          return {
+            ok: false,
+            aborted: true,
+            buffer,
+            fileFormat: 'PDF_SCAN',
+            pageCount: readResult.pageCount,
+            hasTextLayer: false,
+            ocrRequired: true,
+            ocrLowConfidencePages: [],
+            pages: [],
+            errorMessage:
+              ocrRes.errorMessage ?? 'Proses OCR dibatalkan oleh pengguna.',
+          };
+        }
         if (ocrRes.ok && ocrRes.pages.length > 0) {
           finalPages = ocrRes.pages;
           ocrLowConfidencePages = ocrRes.lowConfidencePages;
@@ -540,6 +648,10 @@ export class DocumentImportService {
     const effectiveDocType: CurriculumDocumentType =
       meta.documentType || 'LAINNYA';
 
+    const isPreNonFinal =
+      Boolean(precomputed?.detection?.isDraftOrNonFinal) ||
+      isNonFinalDocumentType(effectiveDocType);
+
     const initialDoc: CurriculumDocumentRecord = {
       id: docId,
       fileName: file.name,
@@ -565,14 +677,20 @@ export class DocumentImportService {
       cpContentAvailabilityNote:
         precomputed?.detection?.cpContentAvailabilityNote,
       isRegulationReferenceOnly:
+        isPreNonFinal ||
         precomputed?.detection?.cpContentAvailabilityStatus ===
-        'NO_CP_CONTENT_FOR_INSTALLATION_LEVEL',
+          'NO_CP_CONTENT_FOR_INSTALLATION_LEVEL',
+      documentLifecycleStatus: precomputed?.detection?.documentLifecycleStatus,
+      isDraftOrNonFinal: isPreNonFinal,
+      nonFinalReason: precomputed?.detection?.nonFinalReason,
       processedLevel: lockedLevel,
       skippedOtherLevelCount: 0,
       documentType: effectiveDocType,
       curriculumVersion: meta.curriculumVersion.trim(),
       targetCurriculumId: meta.targetCurriculumId,
-      matchedCurriculumId: precomputed?.detection?.matchedCurriculumId ?? '',
+      matchedCurriculumId: isPreNonFinal
+        ? ''
+        : precomputed?.detection?.matchedCurriculumId ?? '',
       description: meta.description.trim(),
       status: 'PROCESSING',
       uploadedAt: nowLabel,
@@ -701,7 +819,12 @@ export class DocumentImportService {
           installationLevel: lockedLevel,
         });
 
+      const isNonFinalDoc =
+        Boolean(effectiveDetection.isDraftOrNonFinal) ||
+        isNonFinalDocumentType(effectiveDocType);
+
       const allowLockedLevelExtraction =
+        !isNonFinalDoc &&
         effectiveDetection.cpContentAvailabilityStatus === 'CP_CONTENT_AVAILABLE';
 
       const analyzed = analyzeDocumentStructure({
@@ -733,7 +856,16 @@ export class DocumentImportService {
           effectiveDetection.cpContentAvailabilityStatus,
         cpContentAvailabilityNote: effectiveDetection.cpContentAvailabilityNote,
         isRegulationReferenceOnly: !allowLockedLevelExtraction,
-        matchedCurriculumId: effectiveDetection.matchedCurriculumId,
+        documentLifecycleStatus: effectiveDetection.documentLifecycleStatus,
+        isDraftOrNonFinal: isNonFinalDoc,
+        nonFinalReason:
+          effectiveDetection.nonFinalReason ??
+          (isNonFinalDoc
+            ? `Jenis dokumen (${DOCUMENT_TYPE_LABELS[effectiveDocType]}) berstatus non-final dan tidak diizinkan masuk ke Master CP.`
+            : undefined),
+        matchedCurriculumId: isNonFinalDoc
+          ? ''
+          : effectiveDetection.matchedCurriculumId,
         sourcePages: effectiveDetection.sourcePages,
         metadataExtractionMethod: effectiveDetection.extractionMethod,
         detectionConfidence: effectiveDetection.detectionConfidence,
@@ -769,9 +901,11 @@ export class DocumentImportService {
         candidates: nextCandidates,
       });
 
-      const resultMessage = !allowLockedLevelExtraction
-        ? `Dokumen disimpan sebagai referensi regulasi (NO_CP_CONTENT_FOR_INSTALLATION_LEVEL): konten CP aktual jenjang ${lockedLevel} tidak ditemukan pada file ini, sehingga CP ${lockedLevel} tidak diekstrak/diimpor.`
-        : `Dokumen diproses: ${validatedCandidates.length} kandidat CP jenjang ${lockedLevel} ditemukan${analyzed.skippedOtherLevelCount > 0 ? ` (${analyzed.skippedOtherLevelCount} entri jenjang lain dilewati otomatis)` : ''}.`;
+      const resultMessage = isNonFinalDoc
+        ? `Dokumen disimpan sebagai Arsip Draf / Audit (${effectiveDetection.documentLifecycleStatus}): dokumen non-final tidak diekstrak dan diblokir masuk ke Master CP.`
+        : !allowLockedLevelExtraction
+          ? `Dokumen disimpan sebagai referensi regulasi (NO_CP_CONTENT_FOR_INSTALLATION_LEVEL): konten CP aktual jenjang ${lockedLevel} tidak ditemukan pada file ini, sehingga CP ${lockedLevel} tidak diekstrak/diimpor.`
+          : `Dokumen diproses: ${validatedCandidates.length} kandidat CP jenjang ${lockedLevel} ditemukan${analyzed.skippedOtherLevelCount > 0 ? ` (${analyzed.skippedOtherLevelCount} entri jenjang lain dilewati otomatis)` : ''}.`;
 
       return {
         ok: true,
@@ -932,7 +1066,12 @@ export class DocumentImportService {
       installationLevel: lockedLevel,
     });
 
+    const isNonFinalDoc =
+      Boolean(reDetection.isDraftOrNonFinal) ||
+      isNonFinalDocumentType(doc.documentType);
+
     const allowLockedLevelExtraction =
+      !isNonFinalDoc &&
       reDetection.cpContentAvailabilityStatus === 'CP_CONTENT_AVAILABLE';
 
     const analyzed = analyzeDocumentStructure({
@@ -964,6 +1103,11 @@ export class DocumentImportService {
         cpContentAvailabilityStatus: reDetection.cpContentAvailabilityStatus,
         cpContentAvailabilityNote: reDetection.cpContentAvailabilityNote,
         isRegulationReferenceOnly: !allowLockedLevelExtraction,
+        documentLifecycleStatus: reDetection.documentLifecycleStatus,
+        isDraftOrNonFinal: isNonFinalDoc,
+        nonFinalReason: reDetection.nonFinalReason ?? doc.nonFinalReason,
+        metadataSources: reDetection.sources,
+        metadataConflicts: reDetection.conflicts,
         detectedLevels:
           reDetection.detectedCpEducationLevels.length > 0
             ? reDetection.detectedCpEducationLevels
@@ -985,6 +1129,14 @@ export class DocumentImportService {
       ),
       candidates: nextCandidates,
     });
+
+    if (isNonFinalDoc) {
+      return {
+        ok: true,
+        count: 0,
+        message: `DOKUMEN_NON_FINAL: Dokumen "${doc.documentName}" berstatus ${reDetection.documentLifecycleStatus} (Draf/Non-Final) sehingga tidak diekstrak ke Master CP.`,
+      };
+    }
 
     if (!allowLockedLevelExtraction) {
       return {
@@ -1131,6 +1283,15 @@ export class DocumentImportService {
         importedCount: 0,
         skippedCount: 0,
         message: 'Dokumen tidak ditemukan.',
+      };
+    }
+
+    if (doc.isDraftOrNonFinal || isNonFinalDocumentType(doc.documentType)) {
+      return {
+        ok: false,
+        importedCount: 0,
+        skippedCount: 0,
+        message: `DOKUMEN_NON_FINAL: Dokumen "${doc.documentName}" berstatus ${doc.documentLifecycleStatus ?? doc.documentType} (Draf/Non-Final) dan dilarang masuk otomatis ke Master CP.`,
       };
     }
 

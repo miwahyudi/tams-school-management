@@ -11,6 +11,7 @@ import { useAtpState } from '../../hooks/useAtpState';
 import { useCpState } from '../../hooks/useCpState';
 import { useDocumentImportState } from '../../hooks/useDocumentImportState';
 import { useTpState } from '../../hooks/useTpState';
+import { atpService } from '../../services/atp/atpService';
 import { cpService } from '../../services/cp/cpService';
 import { tpService } from '../../services/tp/tpService';
 import type { ModuleId } from '../../types/navigation';
@@ -33,12 +34,13 @@ export function CurriculumPipelineBar({
   onNavigate,
 }: CurriculumPipelineBarProps) {
   const docState = useDocumentImportState();
-  const atpState = useAtpState();
+  useAtpState();
   useCpState();
   useTpState();
 
   const cpStats = cpService.getSummaryStats();
   const tpStats = tpService.getSummaryStats();
+  const atpStats = atpService.getSummaryStats();
 
   const totalDocs = docState.documents.filter((d) => !d.archived).length;
   const pendingValidationCount = docState.candidates.filter(
@@ -104,9 +106,9 @@ export function CurriculumPipelineBar({
       moduleId: 'atp',
       stepNumber: '04',
       title: 'Modul ATP',
-      substeps: 'Alur Tujuan Pembelajaran per Fase & Semester',
-      metricLabel: `${formatNumberID(atpState.items.length)} langkah ATP`,
-      highlightNote: `${formatNumberID(tpStats.approvedTps)} Master TP siap`,
+      substeps: 'Pemilihan CP/TP Disetujui → Tahapan & Progresi Alur → Persetujuan ATP',
+      metricLabel: `${formatNumberID(atpStats.totalAtps)} dokumen ATP · ${formatNumberID(atpStats.totalItems)} TP`,
+      highlightNote: `${formatNumberID(atpStats.approvedCount)} disetujui`,
       icon: GitBranch,
     },
   ];

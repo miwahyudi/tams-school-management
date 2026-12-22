@@ -12,7 +12,8 @@ if (typeof pdfWorkerUrl === 'string' && pdfWorkerUrl.length > 0) {
   pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
 }
 
-export const MAX_DOCUMENT_SIZE_BYTES = 10 * 1024 * 1024; // 10 MB
+export const MAX_DOCUMENT_SIZE_BYTES = 20 * 1024 * 1024; // 20 MiB
+export const PDF_PROCESSING_BATCH_SIZE = 25;
 
 export const SUPPORTED_EXTENSIONS = ['.pdf', '.docx'] as const;
 
@@ -52,7 +53,7 @@ export function validateUploadedFile(file: File | null): FileValidationResult {
     const sizeMb = (file.size / (1024 * 1024)).toFixed(2);
     return {
       ok: false,
-      error: `Ukuran file ${sizeMb} MB melebihi batas maksimal 10 MB untuk pemrosesan lokal.`,
+      error: `Ukuran file ${sizeMb} MiB melebihi batas maksimal 20 MiB untuk pemrosesan lokal.`,
     };
   }
 
@@ -69,13 +70,31 @@ export interface DocumentReadResult {
   hasTextLayer: boolean;
   ocrRequired: boolean;
   pages: ExtractedPageContent[];
+  aborted?: boolean;
   errorMessage?: string;
+}
+
+export interface ReadDocumentOptions {
+  signal?: AbortSignal;
+  batchSize?: number;
+  onProgress?: (update: OcrProgressUpdate) => void;
 }
 
 interface PositionedTextItem {
   str: string;
   x: number;
   y: number;
+}
+
+function yieldToEventLoop(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+function isAbortError(err: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true;
+  if (err instanceof DOMException && err.name === 'AbortError') return true;
+  if (err instanceof Error && err.name === 'AbortError') return true;
+  return false;
 }
 
 function detectHeadingsFromLines(lines: string[]): string[] {
@@ -162,12 +181,48 @@ function reconstructLinesAndTablesFromPdfItems(
 }
 
 export async function readDigitalPdfBuffer(
-  buffer: ArrayBuffer
+  buffer: ArrayBuffer,
+  options?: ReadDocumentOptions
 ): Promise<DocumentReadResult> {
+  const signal = options?.signal;
+  const onProgress = options?.onProgress;
+  const batchSize = Math.max(
+    5,
+    Math.min(100, options?.batchSize ?? PDF_PROCESSING_BATCH_SIZE)
+  );
+
+  let loadingTask: ReturnType<typeof pdfjsLib.getDocument> | null = null;
+  let pdfDoc: Awaited<ReturnType<typeof pdfjsLib.getDocument>['promise']> | null =
+    null;
+
+  const onAbort = () => {
+    if (loadingTask && typeof loadingTask.destroy === 'function') {
+      void loadingTask.destroy();
+    }
+  };
+
+  if (signal?.aborted) {
+    return {
+      ok: false,
+      fileFormat: 'PDF_DIGITAL',
+      pageCount: 0,
+      hasTextLayer: false,
+      ocrRequired: false,
+      pages: [],
+      aborted: true,
+      errorMessage: 'Pembacaan dokumen dibatalkan oleh pengguna.',
+    };
+  }
+
+  signal?.addEventListener('abort', onAbort, { once: true });
+
   try {
     const bytes = new Uint8Array(buffer.slice(0));
-    const loadingTask = pdfjsLib.getDocument({ data: bytes });
-    const pdfDoc = await loadingTask.promise;
+    loadingTask = pdfjsLib.getDocument({
+      data: bytes,
+      verbosity: 0,
+    });
+    pdfDoc = await loadingTask.promise;
     const pageCount = pdfDoc.numPages;
 
     if (pageCount <= 0) {
@@ -182,43 +237,108 @@ export async function readDigitalPdfBuffer(
       };
     }
 
-    const pages: ExtractedPageContent[] = [];
+    const totalBatches = Math.ceil(pageCount / batchSize);
+    const pages: ExtractedPageContent[] = new Array(pageCount);
     let pagesWithText = 0;
 
-    for (let pageNum = 1; pageNum <= pageCount; pageNum += 1) {
-      const page = await pdfDoc.getPage(pageNum);
-      const textContent = await page.getTextContent();
-      const positioned: PositionedTextItem[] = [];
+    for (let batchIdx = 0; batchIdx < totalBatches; batchIdx += 1) {
+      if (signal?.aborted) {
+        throw new DOMException(
+          'Pembacaan dokumen dibatalkan oleh pengguna.',
+          'AbortError'
+        );
+      }
 
-      for (const item of textContent.items) {
-        if ('str' in item && typeof item.str === 'string') {
-          const transform = item.transform as number[];
-          positioned.push({
-            str: item.str,
-            x: transform[4] ?? 0,
-            y: transform[5] ?? 0,
+      const startPage = batchIdx * batchSize + 1;
+      const endPage = Math.min(pageCount, startPage + batchSize - 1);
+
+      onProgress?.({
+        phase: 'PDF_PARSE',
+        page: startPage,
+        totalPages: pageCount,
+        batchIndex: batchIdx + 1,
+        totalBatches,
+        percent: Math.min(
+          98,
+          Math.max(1, Math.round(((startPage - 1) / pageCount) * 95))
+        ),
+        stage: `Membaca PDF bertahap · Batch ${batchIdx + 1}/${totalBatches} (Hal. ${startPage}–${endPage} dari ${pageCount})...`,
+      });
+
+      for (let pageNum = startPage; pageNum <= endPage; pageNum += 1) {
+        if (signal?.aborted) {
+          throw new DOMException(
+            'Pembacaan dokumen dibatalkan oleh pengguna.',
+            'AbortError'
+          );
+        }
+
+        const page = await pdfDoc.getPage(pageNum);
+        try {
+          const textContent = await page.getTextContent();
+          const positioned: PositionedTextItem[] = [];
+
+          for (const item of textContent.items) {
+            if ('str' in item && typeof item.str === 'string' && item.str) {
+              const transform = item.transform as number[];
+              positioned.push({
+                str: item.str,
+                x: transform[4] ?? 0,
+                y: transform[5] ?? 0,
+              });
+            }
+          }
+
+          const { lines, tableRows } =
+            reconstructLinesAndTablesFromPdfItems(positioned);
+          const text = lines.join('\n').trim();
+          const hasTextLayer = text.replace(/\s+/g, '').length >= 20;
+          if (hasTextLayer) pagesWithText += 1;
+
+          pages[pageNum - 1] = {
+            pageNumber: pageNum,
+            text,
+            headings: detectHeadingsFromLines(lines),
+            tableRows,
+            hasTextLayer,
+            ocrApplied: false,
+            ocrConfidence: null,
+          };
+        } finally {
+          // Bebaskan cache font/stream halaman segera untuk membatasi memori browser
+          if (typeof page.cleanup === 'function') {
+            page.cleanup();
+          }
+        }
+
+        if (pageNum === endPage || pageNum % 10 === 0) {
+          onProgress?.({
+            phase: 'PDF_PARSE',
+            page: pageNum,
+            totalPages: pageCount,
+            batchIndex: batchIdx + 1,
+            totalBatches,
+            percent: Math.min(99, Math.round((pageNum / pageCount) * 98)),
+            stage: `Membaca PDF bertahap · Batch ${batchIdx + 1}/${totalBatches} (Hal. ${pageNum}/${pageCount})...`,
           });
         }
       }
 
-      const { lines, tableRows } =
-        reconstructLinesAndTablesFromPdfItems(positioned);
-      const text = lines.join('\n').trim();
-      const hasTextLayer = text.replace(/\s+/g, '').length >= 20;
-      if (hasTextLayer) pagesWithText += 1;
-
-      pages.push({
-        pageNumber: pageNum,
-        text,
-        headings: detectHeadingsFromLines(lines),
-        tableRows,
-        hasTextLayer,
-        ocrApplied: false,
-        ocrConfidence: null,
-      });
+      // Beri jeda ke event loop browser antar-batch agar UI responsif, progres terlihat, & GC dapat berjalan
+      if (batchIdx + 1 < totalBatches) {
+        await yieldToEventLoop();
+      }
     }
 
-    await pdfDoc.cleanup();
+    onProgress?.({
+      phase: 'PDF_PARSE',
+      page: pageCount,
+      totalPages: pageCount,
+      batchIndex: totalBatches,
+      totalBatches,
+      percent: 100,
+      stage: `Pembacaan ${pageCount} halaman PDF selesai.`,
+    });
 
     const hasAnyTextLayer = pagesWithText > 0;
     const isScanned = !hasAnyTextLayer;
@@ -232,6 +352,18 @@ export async function readDigitalPdfBuffer(
       pages,
     };
   } catch (err) {
+    if (isAbortError(err, signal)) {
+      return {
+        ok: false,
+        fileFormat: 'PDF_DIGITAL',
+        pageCount: 0,
+        hasTextLayer: false,
+        ocrRequired: false,
+        pages: [],
+        aborted: true,
+        errorMessage: 'Pembacaan dokumen dibatalkan oleh pengguna.',
+      };
+    }
     const reason =
       err instanceof Error ? err.message : 'Struktur PDF rusak atau terenkripsi.';
     return {
@@ -243,25 +375,79 @@ export async function readDigitalPdfBuffer(
       pages: [],
       errorMessage: `Gagal membaca file PDF: ${reason}`,
     };
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+    try {
+      if (pdfDoc && typeof pdfDoc.cleanup === 'function') {
+        await pdfDoc.cleanup();
+      }
+    } catch {
+      // Abaikan error saat cleanup
+    }
+    try {
+      if (loadingTask && typeof loadingTask.destroy === 'function') {
+        await loadingTask.destroy();
+      }
+    } catch {
+      // Abaikan error saat destroy loadingTask
+    }
   }
 }
 
 export async function runLocalOcrOnPdfBuffer(
   buffer: ArrayBuffer,
-  onProgress?: (update: OcrProgressUpdate) => void
+  progressOrOptions?:
+    | ((update: OcrProgressUpdate) => void)
+    | {
+        onProgress?: (update: OcrProgressUpdate) => void;
+        signal?: AbortSignal;
+      }
 ): Promise<{
   ok: boolean;
   pages: ExtractedPageContent[];
   lowConfidencePages: number[];
+  aborted?: boolean;
   errorMessage?: string;
 }> {
+  const onProgress =
+    typeof progressOrOptions === 'function'
+      ? progressOrOptions
+      : progressOrOptions?.onProgress;
+  const signal =
+    typeof progressOrOptions === 'function'
+      ? undefined
+      : progressOrOptions?.signal;
+
+  if (signal?.aborted) {
+    return {
+      ok: false,
+      pages: [],
+      lowConfidencePages: [],
+      aborted: true,
+      errorMessage: 'Proses OCR dibatalkan oleh pengguna.',
+    };
+  }
+
   let worker: Awaited<ReturnType<typeof createWorker>> | null = null;
+  let loadingTask: ReturnType<typeof pdfjsLib.getDocument> | null = null;
+  let pdfDoc: Awaited<ReturnType<typeof pdfjsLib.getDocument>['promise']> | null =
+    null;
+
+  const onAbort = () => {
+    if (loadingTask && typeof loadingTask.destroy === 'function') {
+      void loadingTask.destroy();
+    }
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
+
   try {
     const bytes = new Uint8Array(buffer.slice(0));
-    const pdfDoc = await pdfjsLib.getDocument({ data: bytes }).promise;
+    loadingTask = pdfjsLib.getDocument({ data: bytes, verbosity: 0 });
+    pdfDoc = await loadingTask.promise;
     const totalPages = pdfDoc.numPages;
 
     onProgress?.({
+      phase: 'PDF_OCR',
       page: 0,
       totalPages,
       percent: 5,
@@ -270,12 +456,17 @@ export async function runLocalOcrOnPdfBuffer(
 
     worker = await createWorker('ind+eng', undefined, {
       logger: (msg) => {
-        if (msg.status === 'recognizing text' && typeof msg.progress === 'number') {
+        if (
+          !signal?.aborted &&
+          msg.status === 'recognizing text' &&
+          typeof msg.progress === 'number'
+        ) {
           onProgress?.({
+            phase: 'PDF_OCR',
             page: 1,
             totalPages,
             percent: Math.min(95, Math.max(10, Math.round(msg.progress * 100))),
-            stage: 'Mengenali teks dari citra halaman PDF...',
+            stage: 'Mengenali teks dari citra halaman PDF (OCR)...',
           });
         }
       },
@@ -285,57 +476,72 @@ export async function runLocalOcrOnPdfBuffer(
     const lowConfidencePages: number[] = [];
 
     for (let pageNum = 1; pageNum <= totalPages; pageNum += 1) {
+      if (signal?.aborted) {
+        throw new DOMException(
+          'Proses OCR dibatalkan oleh pengguna.',
+          'AbortError'
+        );
+      }
+
       onProgress?.({
+        phase: 'PDF_OCR',
         page: pageNum,
         totalPages,
         percent: Math.round(((pageNum - 1) / totalPages) * 90) + 5,
-        stage: `Memindai halaman ${pageNum} dari ${totalPages}...`,
+        stage: `Memindai OCR halaman ${pageNum} dari ${totalPages}...`,
       });
 
       const page = await pdfDoc.getPage(pageNum);
-      const viewport = page.getViewport({ scale: 2.0 });
       const canvas = document.createElement('canvas');
-      canvas.width = Math.ceil(viewport.width);
-      canvas.height = Math.ceil(viewport.height);
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        throw new Error('Canvas 2D context tidak tersedia untuk render OCR.');
+      try {
+        const viewport = page.getViewport({ scale: 2.0 });
+        canvas.width = Math.ceil(viewport.width);
+        canvas.height = Math.ceil(viewport.height);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          throw new Error('Canvas 2D context tidak tersedia untuk render OCR.');
+        }
+
+        await page.render({
+          canvasContext: ctx,
+          viewport,
+          canvas,
+        }).promise;
+
+        const recognition = await worker.recognize(canvas);
+        const text = (recognition.data.text ?? '').trim();
+        const confidence = Math.round(recognition.data.confidence ?? 0);
+        const lines = text
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean);
+
+        if (confidence < 75 || lines.length === 0) {
+          lowConfidencePages.push(pageNum);
+        }
+
+        pages.push({
+          pageNumber: pageNum,
+          text,
+          headings: detectHeadingsFromLines(lines),
+          tableRows: [],
+          hasTextLayer: false,
+          ocrApplied: true,
+          ocrConfidence: confidence,
+        });
+      } finally {
+        canvas.width = 0;
+        canvas.height = 0;
+        if (typeof page.cleanup === 'function') {
+          page.cleanup();
+        }
       }
 
-      await page.render({
-        canvasContext: ctx,
-        viewport,
-        canvas,
-      }).promise;
-
-      const recognition = await worker.recognize(canvas);
-      const text = (recognition.data.text ?? '').trim();
-      const confidence = Math.round(recognition.data.confidence ?? 0);
-      const lines = text
-        .split(/\r?\n/)
-        .map((l) => l.trim())
-        .filter(Boolean);
-
-      if (confidence < 75 || lines.length === 0) {
-        lowConfidencePages.push(pageNum);
-      }
-
-      pages.push({
-        pageNumber: pageNum,
-        text,
-        headings: detectHeadingsFromLines(lines),
-        tableRows: [],
-        hasTextLayer: false,
-        ocrApplied: true,
-        ocrConfidence: confidence,
-      });
+      await yieldToEventLoop();
     }
 
-    await pdfDoc.cleanup();
-    await worker.terminate();
-    worker = null;
-
     onProgress?.({
+      phase: 'PDF_OCR',
       page: totalPages,
       totalPages,
       percent: 100,
@@ -344,12 +550,14 @@ export async function runLocalOcrOnPdfBuffer(
 
     return { ok: true, pages, lowConfidencePages };
   } catch (err) {
-    if (worker) {
-      try {
-        await worker.terminate();
-      } catch {
-        // Abaikan error saat menutup worker
-      }
+    if (isAbortError(err, signal)) {
+      return {
+        ok: false,
+        pages: [],
+        lowConfidencePages: [],
+        aborted: true,
+        errorMessage: 'Proses OCR dibatalkan oleh pengguna.',
+      };
     }
     const reason =
       err instanceof Error ? err.message : 'Kesalahan tidak diketahui saat OCR.';
@@ -359,13 +567,58 @@ export async function runLocalOcrOnPdfBuffer(
       lowConfidencePages: [],
       errorMessage: `Proses OCR lokal gagal: ${reason}`,
     };
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
+    if (worker) {
+      try {
+        await worker.terminate();
+      } catch {
+        // Abaikan error saat menutup worker
+      }
+    }
+    try {
+      if (pdfDoc && typeof pdfDoc.cleanup === 'function') {
+        await pdfDoc.cleanup();
+      }
+    } catch {
+      // Abaikan error cleanup
+    }
+    try {
+      if (loadingTask && typeof loadingTask.destroy === 'function') {
+        await loadingTask.destroy();
+      }
+    } catch {
+      // Abaikan error destroy
+    }
   }
 }
 
 export async function readDocxBuffer(
-  buffer: ArrayBuffer
+  buffer: ArrayBuffer,
+  options?: ReadDocumentOptions
 ): Promise<DocumentReadResult> {
+  if (options?.signal?.aborted) {
+    return {
+      ok: false,
+      fileFormat: 'DOCX',
+      pageCount: 0,
+      hasTextLayer: false,
+      ocrRequired: false,
+      pages: [],
+      aborted: true,
+      errorMessage: 'Pembacaan dokumen dibatalkan oleh pengguna.',
+    };
+  }
+
   try {
+    options?.onProgress?.({
+      phase: 'DOCX_PARSE',
+      page: 0,
+      totalPages: 1,
+      percent: 20,
+      stage: 'Membaca isi dokumen DOCX secara lokal...',
+    });
+
     const buildMammothInput = () =>
       typeof window === 'undefined'
         ? ({ buffer: buffer.slice(0) } as unknown as {
@@ -377,6 +630,19 @@ export async function readDocxBuffer(
       mammoth.extractRawText(buildMammothInput()),
       mammoth.convertToHtml(buildMammothInput()),
     ]);
+
+    if (options?.signal?.aborted) {
+      return {
+        ok: false,
+        fileFormat: 'DOCX',
+        pageCount: 0,
+        hasTextLayer: false,
+        ocrRequired: false,
+        pages: [],
+        aborted: true,
+        errorMessage: 'Pembacaan dokumen dibatalkan oleh pengguna.',
+      };
+    }
 
     const rawText = (rawResult.value ?? '').trim();
     if (!rawText) {
@@ -468,6 +734,14 @@ export async function readDocxBuffer(
       });
     }
 
+    options?.onProgress?.({
+      phase: 'DOCX_PARSE',
+      page: pages.length,
+      totalPages: pages.length,
+      percent: 100,
+      stage: `Pembacaan ${pages.length} halaman DOCX selesai.`,
+    });
+
     return {
       ok: true,
       fileFormat: 'DOCX',
@@ -493,7 +767,8 @@ export async function readDocxBuffer(
 
 export async function readDocumentFile(
   file: File,
-  buffer: ArrayBuffer
+  buffer: ArrayBuffer,
+  options?: ReadDocumentOptions
 ): Promise<DocumentReadResult> {
   const check = validateUploadedFile(file);
   if (!check.ok || !check.detectedExtension) {
@@ -509,7 +784,7 @@ export async function readDocumentFile(
   }
 
   if (check.detectedExtension === '.docx') {
-    return readDocxBuffer(buffer);
+    return readDocxBuffer(buffer, options);
   }
-  return readDigitalPdfBuffer(buffer);
+  return readDigitalPdfBuffer(buffer, options);
 }
